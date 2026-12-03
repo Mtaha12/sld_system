@@ -222,26 +222,107 @@ const normalizeDistinctStrings = (arr) =>
   Array.from(new Set((arr || []).filter(Boolean).map((v) => String(v).trim()).filter(Boolean)))
     .map((raw) => ({ raw, lower: raw.toLowerCase() }));
 
+const toInMatcher = (hits) => (hits.length === 1 ? hits[0] : { $in: hits });
+
+const matchLookupByRegex = (entries, rx, maxHits = 5000) => {
+  if (!rx || !Array.isArray(entries)) return [];
+  const hits = [];
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i];
+    if (rx.test(item.raw)) {
+      hits.push(item.raw);
+      if (hits.length > maxHits) return null; // Too broad -> fallback cleanly to regex
+    }
+  }
+  return hits;
+};
+
+const matchLawLookupEntries = (entries, needle, maxHits = 5000) => {
+  const targetLower = String(needle || '').trim().toLowerCase();
+  if (!targetLower || !Array.isArray(entries)) return [];
+  const hits = [];
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i];
+    if (item.lower.includes(targetLower) || (item.lower.length >= 6 && targetLower.includes(item.lower))) {
+      hits.push(item.raw);
+      if (hits.length > maxHits) return null;
+    }
+  }
+  return hits;
+};
+
 export const warmCaseLookupCache = async () => {
   try {
-    const [lawDocs, sectionDocs, courtDocs, principleDocs] = await Promise.all([
+    const [
+      lawDocs, sectionDocs, courtDocs, principleDocs,
+      caseLawDocs, caseSectionDocs, caseCourtDocs, casePrincipleDocs,
+      caseJudgeDocs, caseLawyerDocs, casePetitionerDocs
+    ] = await Promise.all([
       LawSetting.distinct('name', { status: 'active' }).catch(() => []),
       SectionSetting.distinct('name', { status: 'active' }).catch(() => []),
       CourtSetting.distinct('name', { status: 'active' }).catch(() => []),
-      PrincipleOfLaw.distinct('name', { status: 'active' }).catch(() => [])
+      PrincipleOfLaw.distinct('name', { status: 'active' }).catch(() => []),
+      Case.distinct('laws.lawStatute', { isDeleted: false }).catch(() => []),
+      Case.distinct('laws.section', { isDeleted: false }).catch(() => []),
+      Case.distinct('court', { isDeleted: false }).catch(() => []),
+      Case.distinct('principleLaw', { isDeleted: false }).catch(() => []),
+      Case.distinct('judges', { isDeleted: false }).catch(() => []),
+      Case.distinct('lawyers', { isDeleted: false }).catch(() => []),
+      Case.distinct('petitioners', { isDeleted: false }).catch(() => [])
     ]);
 
     caseLookupCache = {
-      lawStatutes: normalizeDistinctStrings(lawDocs),
-      principleLaws: normalizeDistinctStrings(principleDocs),
-      sections: normalizeDistinctStrings(sectionDocs),
-      courts: normalizeDistinctStrings(courtDocs)
+      lawStatutes: normalizeDistinctStrings([...lawDocs, ...caseLawDocs]),
+      caseLaws: normalizeDistinctStrings(caseLawDocs),
+      caseSections: normalizeDistinctStrings(caseSectionDocs),
+      casePrincipleLaws: normalizeDistinctStrings(casePrincipleDocs),
+      principleLaws: normalizeDistinctStrings([...principleDocs, ...casePrincipleDocs]),
+      sections: normalizeDistinctStrings([...sectionDocs, ...caseSectionDocs]),
+      courts: normalizeDistinctStrings([...courtDocs, ...caseCourtDocs]),
+      caseJudges: normalizeDistinctStrings(caseJudgeDocs),
+      caseLawyers: normalizeDistinctStrings(caseLawyerDocs),
+      casePetitioners: normalizeDistinctStrings(casePetitionerDocs)
     };
     caseLookupExpiresAt = Date.now() + CASE_LOOKUP_TTL_MS;
     return caseLookupCache;
   } catch (err) {
     logger.warn('[Case Lookup Cache] Initialization warning:', err?.message);
     return null;
+  }
+};
+
+const addValuesToLookupArray = (arr, values) => {
+  if (!Array.isArray(arr) || !values) return;
+  const list = Array.isArray(values) ? values : [values];
+  for (const val of list) {
+    const raw = val ? String(val).trim() : '';
+    if (!raw) continue;
+    const lower = raw.toLowerCase();
+    if (!arr.some(item => item.raw === raw)) {
+      arr.push({ raw, lower });
+    }
+  }
+};
+
+const addCaseToLookupCache = (caseDoc) => {
+  if (!caseLookupCache || !caseDoc) return;
+  addValuesToLookupArray(caseLookupCache.courts, caseDoc.court);
+  addValuesToLookupArray(caseLookupCache.casePrincipleLaws, caseDoc.principleLaw);
+  addValuesToLookupArray(caseLookupCache.principleLaws, caseDoc.principleLaw);
+  addValuesToLookupArray(caseLookupCache.caseJudges, caseDoc.judges);
+  addValuesToLookupArray(caseLookupCache.caseLawyers, caseDoc.lawyers);
+  addValuesToLookupArray(caseLookupCache.casePetitioners, caseDoc.petitioners);
+  if (Array.isArray(caseDoc.laws)) {
+    for (const l of caseDoc.laws) {
+      if (l?.lawStatute) {
+        addValuesToLookupArray(caseLookupCache.caseLaws, l.lawStatute);
+        addValuesToLookupArray(caseLookupCache.lawStatutes, l.lawStatute);
+      }
+      if (l?.section) {
+        addValuesToLookupArray(caseLookupCache.caseSections, l.section);
+        addValuesToLookupArray(caseLookupCache.sections, l.section);
+      }
+    }
   }
 };
 
@@ -263,7 +344,7 @@ const getCaseLookupCache = async () => {
   return caseLookupPromise;
 };
 
-const matchLookupEntries = (entries, needle, { exactOnly = false } = {}) => {
+const matchLookupEntries = (entries, needle, { exactOnly = false, maxHits = 400 } = {}) => {
   const targetLower = String(needle || '').trim().toLowerCase();
   if (!targetLower || !Array.isArray(entries)) return [];
   const hits = [];
@@ -272,20 +353,21 @@ const matchLookupEntries = (entries, needle, { exactOnly = false } = {}) => {
     const matched = exactOnly ? item.lower === targetLower : item.lower.includes(targetLower);
     if (matched) {
       hits.push(item.raw);
-      if (hits.length > 400) return null; // Too broad -> fallback cleanly to regex
+      if (hits.length > maxHits) return null; // Too broad -> fallback cleanly to regex
     }
   }
   return hits;
 };
 
-const invalidateAllCaseCaches = () => {
+const invalidateAllCaseCaches = (refreshLookupInBackground = false) => {
   caseDetailCache.clear();
   searchResultsCache.clear();
   cachedTotalCasesCount = 0;
-  caseLookupCache = null;
-  caseLookupExpiresAt = 0;
   manageCasesLandingCache = null;
   manageCasesLandingExpiresAt = 0;
+  if (refreshLookupInBackground) {
+    warmCaseLookupCache().catch(() => {});
+  }
 };
 
 /**
@@ -1627,6 +1709,7 @@ export const createCase = async (req, res, next) => {
       await newCase.save();
     }
 
+    addCaseToLookupCache(newCase);
     invalidateAllCaseCaches();
     logger.info(`[Case Created] Case ID ${newCase.caseId} (SLD #${newCase.sldNumber}) added.`);
 
@@ -1717,6 +1800,7 @@ export const updateCase = async (req, res, next) => {
     if (attachments !== undefined) c.attachments = sanitizeAttachments(attachments);
 
     await c.save();
+    addCaseToLookupCache(c);
     invalidateAllCaseCaches();
     logger.info(`[Case Updated] Case ID ${c.caseId} (SLD #${c.sldNumber}) updated.`);
 
@@ -1838,7 +1922,10 @@ export const searchCases = async (req, res, next) => {
       filters.principleLaw ||
       filters.section ||
       filters.section2 ||
-      filters.court
+      filters.court ||
+      filters.judges ||
+      filters.lawyers ||
+      filters.petitioner
     );
     const lookup = needLookupCache ? await getCaseLookupCache() : null;
 
@@ -1846,6 +1933,15 @@ export const searchCases = async (req, res, next) => {
     let shortCircuitEmpty = false;
     let resolvedLawFieldOnly = false;
     let resolvedSectionFieldOnly = false;
+    let resolvedLawOnlyHintable = false;
+    let resolvedSectionOnlyHintable = false;
+    let resolvedSec2Hintable = false;
+    let resolvedJudgesHintable = false;
+    let resolvedJudgesBroad = false;
+    let resolvedLawyersHintable = false;
+    let resolvedLawyersBroad = false;
+    let resolvedPetitionersHintable = false;
+    let resolvedPetitionersBroad = false;
 
     const applyDualFieldLookup = (needle, fieldA, entriesA, fieldB, entriesB) => {
       const cleanNeedle = String(needle || '').trim();
@@ -2118,70 +2214,151 @@ export const searchCases = async (req, res, next) => {
 
     if (hasLaw && hasSec1) {
       const cleanLaw = String(lawQuery).trim();
-      const lawHits = lookup ? matchLookupEntries(lookup.lawStatutes, cleanLaw, { exactOnly: false }) : null;
-      const lawMatcher = (lawHits !== null && lawHits.length > 0)
-        ? (lawHits.length === 1 ? lawHits[0] : { $in: lawHits })
-        : { $regex: escapeRegex(cleanLaw), $options: 'i' };
-
       const secRx = buildSectionExactRegex(filters.section);
       if (secRx) {
-        andConditions.push({
-          $or: [
-            {
-              laws: {
-                $elemMatch: {
-                  lawStatute: lawMatcher,
-                  section: secRx
-                }
+        if (lookup?.caseLaws && lookup?.caseSections) {
+          const lawHits = matchLawLookupEntries(lookup.caseLaws, cleanLaw, 5000);
+          const secHits = matchLookupByRegex(lookup.caseSections, secRx, 5000);
+          const cleanLawLower = cleanLaw.toLowerCase();
+          const plHits = (matchLookupByRegex(lookup.casePrincipleLaws, secRx, 500) || []).filter(p => {
+            const pLower = p.toLowerCase();
+            return pLower.includes(cleanLawLower) || (pLower.length >= 6 && cleanLawLower.includes(pLower));
+          });
+
+          const lawsEmpty = (lawHits !== null && lawHits.length === 0) || (secHits !== null && secHits.length === 0);
+          const lawsBranch = lawsEmpty ? null : {
+            laws: {
+              $elemMatch: {
+                lawStatute: lawHits !== null ? toInMatcher(lawHits) : { $regex: escapeRegex(cleanLaw), $options: 'i' },
+                section: secHits !== null ? toInMatcher(secHits) : secRx
               }
-            },
-            {
-              $and: [
-                { principleLaw: lawMatcher },
-                { principleLaw: secRx }
-              ]
             }
-          ]
-        });
-        resolvedLawFieldOnly = true;
-        resolvedSectionFieldOnly = true;
+          };
+          const plBranch = plHits.length > 0 ? { principleLaw: toInMatcher(plHits) } : null;
+
+          if (!lawsBranch && !plBranch) {
+            shortCircuitEmpty = true;
+          } else if (lawsBranch && !plBranch) {
+            andConditions.push(lawsBranch);
+            resolvedLawFieldOnly = true;
+            resolvedSectionFieldOnly = true;
+          } else if (!lawsBranch && plBranch) {
+            andConditions.push(plBranch);
+          } else {
+            andConditions.push({ $or: [lawsBranch, plBranch] });
+            resolvedLawFieldOnly = true;
+            resolvedSectionFieldOnly = true;
+          }
+        } else {
+          const lawHits = lookup ? matchLookupEntries(lookup.lawStatutes, cleanLaw, { exactOnly: false }) : null;
+          const lawMatcher = (lawHits !== null && lawHits.length > 0)
+            ? toInMatcher(lawHits)
+            : { $regex: escapeRegex(cleanLaw), $options: 'i' };
+          andConditions.push({
+            $or: [
+              { laws: { $elemMatch: { lawStatute: lawMatcher, section: secRx } } },
+              { $and: [{ principleLaw: lawMatcher }, { principleLaw: secRx }] }
+            ]
+          });
+          resolvedLawFieldOnly = true;
+          resolvedSectionFieldOnly = true;
+        }
       }
     } else if (hasLaw) {
       const cleanLaw = String(lawQuery).trim();
-      const lawHits = lookup ? matchLookupEntries(lookup.lawStatutes, cleanLaw, { exactOnly: false }) : null;
-      const lawMatcher = (lawHits !== null && lawHits.length > 0)
-        ? (lawHits.length === 1 ? lawHits[0] : { $in: lawHits })
-        : { $regex: escapeRegex(cleanLaw), $options: 'i' };
-
-      andConditions.push({
-        $or: [
-          { 'laws.lawStatute': lawMatcher },
-          { principleLaw: lawMatcher }
-        ]
-      });
-      resolvedLawFieldOnly = true;
+      if (lookup?.caseLaws) {
+        const lawHits = matchLawLookupEntries(lookup.caseLaws, cleanLaw, 5000);
+        const plHits = matchLawLookupEntries(lookup.casePrincipleLaws || [], cleanLaw, 500);
+        if (lawHits !== null && lawHits.length === 0 && plHits !== null && plHits.length === 0) {
+          shortCircuitEmpty = true;
+        } else {
+          const branches = [];
+          if (lawHits === null || lawHits.length > 0) {
+            branches.push({
+              'laws.lawStatute': lawHits !== null ? toInMatcher(lawHits) : { $regex: escapeRegex(cleanLaw), $options: 'i' }
+            });
+          }
+          if (plHits === null || plHits.length > 0) {
+            branches.push({
+              principleLaw: plHits !== null ? toInMatcher(plHits) : { $regex: escapeRegex(cleanLaw), $options: 'i' }
+            });
+          }
+          andConditions.push(branches.length === 1 ? branches[0] : { $or: branches });
+          resolvedLawFieldOnly = true;
+          resolvedLawOnlyHintable = (branches.length === 1 && lawHits !== null);
+        }
+      } else {
+        const lawHits = lookup ? matchLookupEntries(lookup.lawStatutes, cleanLaw, { exactOnly: false }) : null;
+        const lawMatcher = (lawHits !== null && lawHits.length > 0)
+          ? toInMatcher(lawHits)
+          : { $regex: escapeRegex(cleanLaw), $options: 'i' };
+        andConditions.push({
+          $or: [
+            { 'laws.lawStatute': lawMatcher },
+            { principleLaw: lawMatcher }
+          ]
+        });
+        resolvedLawFieldOnly = true;
+      }
     } else if (hasSec1 && !shortCircuitEmpty) {
       const secRx = buildSectionExactRegex(filters.section);
       if (secRx) {
-        andConditions.push({
-          $or: [
-            { 'laws.section': secRx },
-            { principleLaw: secRx }
-          ]
-        });
-        resolvedSectionFieldOnly = true;
+        if (lookup?.caseSections) {
+          const secHits = matchLookupByRegex(lookup.caseSections, secRx, 5000);
+          const plHits = matchLookupByRegex(lookup.casePrincipleLaws || [], secRx, 500);
+          if (secHits !== null && secHits.length === 0 && plHits !== null && plHits.length === 0) {
+            shortCircuitEmpty = true;
+          } else {
+            const branches = [];
+            if (secHits === null || secHits.length > 0) {
+              branches.push({ 'laws.section': secHits !== null ? toInMatcher(secHits) : secRx });
+            }
+            if (plHits === null || plHits.length > 0) {
+              branches.push({ principleLaw: plHits !== null ? toInMatcher(plHits) : secRx });
+            }
+            andConditions.push(branches.length === 1 ? branches[0] : { $or: branches });
+            resolvedSectionFieldOnly = true;
+            resolvedSectionOnlyHintable = (branches.length === 1 && secHits !== null);
+          }
+        } else {
+          andConditions.push({
+            $or: [
+              { 'laws.section': secRx },
+              { principleLaw: secRx }
+            ]
+          });
+          resolvedSectionFieldOnly = true;
+        }
       }
     }
 
     if (hasSec2 && !shortCircuitEmpty) {
       const sec2Rx = buildSectionExactRegex(filters.section2);
       if (sec2Rx) {
-        andConditions.push({
-          $or: [
-            { 'laws.section': sec2Rx },
-            { principleLaw: sec2Rx }
-          ]
-        });
+        if (lookup?.caseSections) {
+          const sec2Hits = matchLookupByRegex(lookup.caseSections, sec2Rx, 5000);
+          const pl2Hits = matchLookupByRegex(lookup.casePrincipleLaws || [], sec2Rx, 500);
+          if (sec2Hits !== null && sec2Hits.length === 0 && pl2Hits !== null && pl2Hits.length === 0) {
+            shortCircuitEmpty = true;
+          } else {
+            const branches = [];
+            if (sec2Hits === null || sec2Hits.length > 0) {
+              branches.push({ 'laws.section': sec2Hits !== null ? toInMatcher(sec2Hits) : sec2Rx });
+            }
+            if (pl2Hits === null || pl2Hits.length > 0) {
+              branches.push({ principleLaw: pl2Hits !== null ? toInMatcher(pl2Hits) : sec2Rx });
+            }
+            andConditions.push(branches.length === 1 ? branches[0] : { $or: branches });
+            resolvedSec2Hintable = (branches.length === 1 && sec2Hits !== null);
+          }
+        } else {
+          andConditions.push({
+            $or: [
+              { 'laws.section': sec2Rx },
+              { principleLaw: sec2Rx }
+            ]
+          });
+        }
       }
     }
 
@@ -2311,16 +2488,49 @@ export const searchCases = async (req, res, next) => {
       andConditions.push({ $text: { $search: combinedText } });
     }
 
-    if (filters.judges) {
-      andConditions.push({ judges: { $regex: escapeRegex(filters.judges), $options: 'i' } });
+    if (filters.judges && !shortCircuitEmpty) {
+      const judgeHits = lookup?.caseJudges
+        ? matchLookupEntries(lookup.caseJudges, filters.judges, { maxHits: 5000 })
+        : null;
+      if (judgeHits !== null && judgeHits.length === 0) {
+        shortCircuitEmpty = true;
+      } else if (judgeHits !== null && judgeHits.length > 0) {
+        andConditions.push({ judges: toInMatcher(judgeHits) });
+        resolvedJudgesHintable = true;
+      } else {
+        andConditions.push({ judges: { $regex: escapeRegex(filters.judges), $options: 'i' } });
+        resolvedJudgesBroad = true;
+      }
     }
 
-    if (filters.lawyers) {
-      andConditions.push({ lawyers: { $regex: escapeRegex(filters.lawyers), $options: 'i' } });
+    if (filters.lawyers && !shortCircuitEmpty) {
+      const lawyerHits = lookup?.caseLawyers
+        ? matchLookupEntries(lookup.caseLawyers, filters.lawyers, { maxHits: 5000 })
+        : null;
+      if (lawyerHits !== null && lawyerHits.length === 0) {
+        shortCircuitEmpty = true;
+      } else if (lawyerHits !== null && lawyerHits.length > 0) {
+        andConditions.push({ lawyers: toInMatcher(lawyerHits) });
+        resolvedLawyersHintable = true;
+      } else {
+        andConditions.push({ lawyers: { $regex: escapeRegex(filters.lawyers), $options: 'i' } });
+        resolvedLawyersBroad = true;
+      }
     }
 
-    if (filters.petitioner) {
-      andConditions.push({ petitioners: { $regex: escapeRegex(filters.petitioner), $options: 'i' } });
+    if (filters.petitioner && !shortCircuitEmpty) {
+      const petitionerHits = lookup?.casePetitioners
+        ? matchLookupEntries(lookup.casePetitioners, filters.petitioner, { maxHits: 5000 })
+        : null;
+      if (petitionerHits !== null && petitionerHits.length === 0) {
+        shortCircuitEmpty = true;
+      } else if (petitionerHits !== null && petitionerHits.length > 0) {
+        andConditions.push({ petitioners: toInMatcher(petitionerHits) });
+        resolvedPetitionersHintable = true;
+      } else {
+        andConditions.push({ petitioners: { $regex: escapeRegex(filters.petitioner), $options: 'i' } });
+        resolvedPetitionersBroad = true;
+      }
     }
 
     if (filters.principleLaw && !shortCircuitEmpty) {
@@ -2381,12 +2591,24 @@ export const searchCases = async (req, res, next) => {
       };
     } else if (resolvedLawFieldOnly && resolvedSectionFieldOnly && !filters.section2 && !hasTextSearch && !filters.fromYear && !filters.toYear) {
       selectedHint = { isDeleted: 1, 'laws.lawStatute': 1, 'laws.section': 1, sldNumberInt: -1 };
-    } else if (filters.judges && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.fromYear && !filters.toYear) {
+    } else if (resolvedLawOnlyHintable && !hasSec1 && !hasSec2 && !hasTextSearch && !filters.court && !filters.fromYear && !filters.toYear) {
+      selectedHint = { isDeleted: 1, 'laws.lawStatute': 1, sldNumberInt: -1 };
+    } else if (resolvedSectionOnlyHintable && !hasLaw && !hasTextSearch && !filters.court && !filters.fromYear && !filters.toYear) {
+      selectedHint = { isDeleted: 1, 'laws.section': 1, sldNumberInt: -1 };
+    } else if (resolvedSec2Hintable && !hasLaw && !hasSec1 && !hasTextSearch && !filters.court && !filters.fromYear && !filters.toYear) {
+      selectedHint = { isDeleted: 1, 'laws.section': 1, sldNumberInt: -1 };
+    } else if (resolvedJudgesHintable && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.fromYear && !filters.toYear) {
       selectedHint = { isDeleted: 1, judges: 1, sldNumberInt: -1 };
-    } else if (filters.lawyers && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.judges && !filters.fromYear && !filters.toYear) {
+    } else if (resolvedJudgesBroad && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.fromYear && !filters.toYear) {
+      selectedHint = { isDeleted: 1, sldNumberInt: -1 };
+    } else if (resolvedLawyersHintable && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.judges && !filters.fromYear && !filters.toYear) {
       selectedHint = { isDeleted: 1, lawyers: 1, sldNumberInt: -1 };
-    } else if (filters.petitioner && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.judges && !filters.lawyers && !filters.fromYear && !filters.toYear) {
+    } else if (resolvedLawyersBroad && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.judges && !filters.fromYear && !filters.toYear) {
+      selectedHint = { isDeleted: 1, sldNumberInt: -1 };
+    } else if (resolvedPetitionersHintable && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.judges && !filters.lawyers && !filters.fromYear && !filters.toYear) {
       selectedHint = { isDeleted: 1, petitioners: 1, sldNumberInt: -1 };
+    } else if (resolvedPetitionersBroad && !lawQuery && !filters.section && !filters.section2 && !hasTextSearch && !filters.court && !filters.judges && !filters.lawyers && !filters.fromYear && !filters.toYear) {
+      selectedHint = { isDeleted: 1, sldNumberInt: -1 };
     }
 
     let cases = [];
