@@ -11,6 +11,7 @@ import ChatSession from '../models/ChatSession.js';
 import AiChatLog from '../models/AiChatLog.js';
 import logger from '../utils/logger.js';
 import { PRIORITY_LAW_RANK } from '../utils/priorityOrdering.js';
+import { searchCasesByPetitionerFast } from './caseController.js';
 import { parseAllAIAttachments } from '../utils/aiAttachmentParser.js';
 import {
   getStoredOtherCaseUrl,
@@ -4208,7 +4209,8 @@ const validatePetitionerKeywords = (c, query) => {
   const STOP_TOKENS = new Set([
     'case', 'cases', 'judgment', 'judgments', 'decision', 'decisions',
     'order', 'orders', 'appeal', 'appeals', 'petitioner', 'petitioners',
-    'respondent', 'respondents', 'appellant', 'appellants', 'versus', 'vs',
+    'respondent', 'respondents', 'appellant', 'appellants', 'versus', 'vs', 'v',
+    'ltd', 'limited', 'pvt', 'private', 'messrs', 'ms',
     'court', 'tribunal', 'appellate', 'inland', 'revenue', 'high', 'supreme',
     'from', 'in', 'of', 'before', 'at', 'the', 'and', 'for', 'with', 'by'
   ]);
@@ -7428,9 +7430,22 @@ CRITICAL LEGAL & FACTUAL GUIDELINES FOR YOUR ANALYSIS (VERIFIED PAKISTANI STATUT
         const partyTokens = extractSearchTokens(partyQueryName, 2).filter(t => !/^(need|case|of|the|and|for|in|on|at|to|r|cases|judgment|judgments|appellate|tribunal|court)$/i.test(t));
         const courtToFilter = requestedCourtFilter || extractedCourtFromParty;
 
-        // 1. First, search Main Cases database using high-speed MongoDB $text index (< 30ms)
+        // 1. First, use high-speed Petitioner RAM-resolved B-tree lookup (matches Petitioner block in Search Studio)
         let rawPartyCases = [];
-        if (partyTokens.length >= 1) {
+        let validationPartyQuery = partyQueryName;
+        try {
+          const fastPartyRes = await searchCasesByPetitionerFast(partyQueryName, {
+            courtFilter: courtToFilter,
+            limit: 25
+          });
+          if (fastPartyRes?.cases && fastPartyRes.cases.length > 0) {
+            rawPartyCases = fastPartyRes.cases;
+            validationPartyQuery = fastPartyRes.matchedPartyQuery || partyQueryName;
+          }
+        } catch (fastErr) {}
+
+        // 2. Fallback to MongoDB $text index if fast Petitioner lookup returned 0 results
+        if (rawPartyCases.length === 0 && partyTokens.length >= 1) {
           try {
             const textSearchQuery = partyTokens.map(t => `"${t}"`).join(' ');
             const textPartyCond = {
@@ -7447,7 +7462,7 @@ CRITICAL LEGAL & FACTUAL GUIDELINES FOR YOUR ANALYSIS (VERIFIED PAKISTANI STATUT
           } catch (tErr) {}
         }
 
-        // Fallback to flexible regex search on Main Cases database if text index yielded no results
+        // 3. Fallback to flexible regex search on Main Cases database if text index yielded no results
         if (rawPartyCases.length === 0) {
           const partyRegex = makeFlexibleRegex(partyQueryName);
           if (partyRegex) {
@@ -7484,7 +7499,7 @@ CRITICAL LEGAL & FACTUAL GUIDELINES FOR YOUR ANALYSIS (VERIFIED PAKISTANI STATUT
         if (rawPartyCases.length > 0) {
           rawPartyCases.sort((a, b) => (parseInt(b.sldNumber, 10) || 0) - (parseInt(a.sldNumber, 10) || 0));
           // STRICT VALIDATION: Check that candidate cases genuinely contain all party search tokens
-          matchingPartyCases = rawPartyCases.filter(c => validatePetitionerKeywords(c, partyQueryName));
+          matchingPartyCases = rawPartyCases.filter(c => validatePetitionerKeywords(c, validationPartyQuery));
 
           if (matchingPartyCases.length > 0) {
             if (partyTargetSection) {

@@ -344,6 +344,97 @@ const getCaseLookupCache = async () => {
   return caseLookupPromise;
 };
 
+/**
+ * High-speed Petitioner Lookup shared with AI Chat Controller (< 50ms)
+ * Uses the same RAM-resolved B-tree index strategy as the Case Law Search Studio Petitioner block.
+ */
+export const searchCasesByPetitionerFast = async (rawPartyQuery, { courtFilter = null, limit = 25 } = {}) => {
+  const clean = String(rawPartyQuery || '').trim();
+  if (!clean || clean.length < 3) return { cases: [], matchedPartyQuery: clean };
+
+  const lookup = await getCaseLookupCache().catch(() => null);
+  if (!lookup?.casePetitioners || lookup.casePetitioners.length === 0) {
+    return { cases: [], matchedPartyQuery: clean };
+  }
+
+  const stripCorpSuffixes = (s) =>
+    String(s || '')
+      .replace(/\b(?:m\/s|messrs|pvt\.?|private|ltd\.?|limited|corp\.?|inc\.?)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const vsParts = clean.split(/\s+\b(?:vs\.?|v\.?|versus)\b\s+/i).map(p => p.trim()).filter(Boolean);
+  const candidatesToTry = [];
+
+  if (vsParts.length >= 2) {
+    const left = vsParts[0];
+    const right = vsParts.slice(1).join(' ');
+    const leftStripped = stripCorpSuffixes(left);
+    const rightStripped = stripCorpSuffixes(right);
+    candidatesToTry.push({ primary: left, secondary: right, label: `${left} ${right}` });
+    if (leftStripped && leftStripped !== left) {
+      candidatesToTry.push({ primary: leftStripped, secondary: rightStripped || right, label: `${leftStripped} ${rightStripped || right}` });
+    }
+    candidatesToTry.push({ primary: left, secondary: null, label: left });
+    if (leftStripped && leftStripped !== left && leftStripped.length >= 3) {
+      candidatesToTry.push({ primary: leftStripped, secondary: null, label: leftStripped });
+    }
+  } else {
+    candidatesToTry.push({ primary: clean, secondary: null, label: clean });
+    const stripped = stripCorpSuffixes(clean);
+    if (stripped && stripped !== clean && stripped.length >= 3) {
+      candidatesToTry.push({ primary: stripped, secondary: null, label: stripped });
+    }
+  }
+
+  let matchedHits = [];
+  let matchedLabel = clean;
+
+  for (const cand of candidatesToTry) {
+    const pHits = matchLookupEntries(lookup.casePetitioners, cand.primary, { maxHits: 5000 });
+    if (pHits === null || pHits.length === 0) continue;
+
+    if (cand.secondary && cand.secondary.length >= 3) {
+      const sLower = cand.secondary.toLowerCase();
+      const bothHits = pHits.filter(h => h.toLowerCase().includes(sLower));
+      if (bothHits.length > 0) {
+        matchedHits = bothHits;
+        matchedLabel = cand.label;
+        break;
+      }
+      // Also check if another element in the same case's petitioners array could match secondary:
+      // we'll query primary hits and let secondary filter in JS if needed, or fall through to primary-only
+      continue;
+    }
+
+    matchedHits = pHits;
+    matchedLabel = cand.label;
+    break;
+  }
+
+  if (matchedHits.length === 0) {
+    return { cases: [], matchedPartyQuery: clean };
+  }
+
+  const query = {
+    isDeleted: false,
+    petitioners: toInMatcher(matchedHits)
+  };
+  if (courtFilter) {
+    query.court = courtFilter;
+  }
+
+  const cases = await Case.find(query)
+    .select('sldNumber mapYearPage citation caseTitle petitioners court judges decisionDate dated headNote references principleLaw laws lawyers caseNumber caseId judgment')
+    .sort({ sldNumberInt: -1 })
+    .hint(courtFilter ? { isDeleted: 1, court: 1, sldNumberInt: -1 } : { isDeleted: 1, petitioners: 1, sldNumberInt: -1 })
+    .limit(limit)
+    .maxTimeMS(4000)
+    .lean();
+
+  return { cases: cases || [], matchedPartyQuery: matchedLabel };
+};
+
 const matchLookupEntries = (entries, needle, { exactOnly = false, maxHits = 400 } = {}) => {
   const targetLower = String(needle || '').trim().toLowerCase();
   if (!targetLower || !Array.isArray(entries)) return [];
