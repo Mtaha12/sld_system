@@ -22,10 +22,20 @@ import { downloadOrViewAttachment, getAttachmentDisplayName } from '../../../uti
 
 const formatDateForInput = (d) => {
   if (!d) return '';
-  if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+  if (typeof d === 'string') {
+    const trimmed = d.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const mdy = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (mdy) {
+      return `${mdy[3]}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`;
+    }
+  }
   const dateObj = new Date(d);
   if (isNaN(dateObj.getTime())) return '';
-  return dateObj.toISOString().split('T')[0];
+  const yyyy = dateObj.getFullYear();
+  const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const dd = String(dateObj.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 };
 
 /* ── Compact inline file-chooser with View and Remove actions ─────── */
@@ -373,7 +383,14 @@ const AddStatuteForm = () => {
         section: '',
         heading: getValues('heading') || '',
         blocks: [
-          { id: `new-block-${Date.now()}-1`, sectionHeading: '', fromDate: '', toDate: '', detail: '', attachments: [] }
+          {
+            id: `new-block-${Date.now()}-1`,
+            sectionHeading: '',
+            fromDate: getValues('blocks.0.fromDate') || formatDateForInput(lastEntryDate) || '',
+            toDate: '',
+            detail: '',
+            attachments: []
+          }
         ]
       });
 
@@ -550,21 +567,25 @@ const AddStatuteForm = () => {
         let foundChapter = nextData?.lastEntry?.chapter || metaData?.chapter || '';
         let foundHeading = nextData?.lastEntry?.heading || metaData?.heading || '';
         let foundDept = nextData?.lastEntry?.department || metaData?.department || 'tax';
-        let foundDate = nextData?.lastEntry?.lastEntryDate || metaData?.lastEntryDate || '';
+        let foundDate = nextData?.lastEntry?.fromDate || nextData?.lastEntry?.lastEntryDate || metaData?.lastEntryDate || '';
 
         // Fallback to recent statutes list if any field remains blank
         if ((!foundDate || !foundLaw || !foundChapter || !foundHeading) && listData.length > 0) {
           for (const item of listData) {
-            if (!foundDate && item.dated) foundDate = item.dated;
             if (!foundDate && item.blocks?.[0]?.fromDate) foundDate = formatDateForInput(item.blocks[0].fromDate);
+            if (!foundDate && item.dated) foundDate = item.dated;
             if (!foundLaw && item.law) foundLaw = item.law;
             if (!foundChapter && item.chapter) foundChapter = item.chapter;
             if (!foundHeading && (item.heading || item.sectionHeading)) foundHeading = item.heading || item.sectionHeading;
             if (!foundDept && item.department) foundDept = item.department;
           }
         }
+        const normalizedFirstBlockDate = formatDateForInput(nextData?.lastEntry?.fromDate || foundDate);
         if (foundDate) {
           setLastEntryDate(foundDate);
+        }
+        if (normalizedFirstBlockDate && !getValues('blocks.0.fromDate')) {
+          setValue('blocks.0.fromDate', normalizedFirstBlockDate, { shouldValidate: false, shouldDirty: false });
         }
 
         // Fallback to specific previous SR record if known
@@ -701,14 +722,25 @@ const AddStatuteForm = () => {
 
         if (!targetId) {
           let nextSr = '';
+          let nextFromDate = formatDateForInput(cleanedBlocks[0]?.fromDate || data?.blocks?.[0]?.fromDate || '');
           try {
             const res = await statuteService.getNextSr();
             const currentSrNum = parseInt(targetSr || '1', 10);
             nextSr = res?.nextSr ? String(res.nextSr) : String(isNaN(currentSrNum) ? 1 : currentSrNum + 1);
+            if (!nextFromDate) {
+              nextFromDate = formatDateForInput(res?.lastEntry?.fromDate || res?.lastEntry?.lastEntryDate || '');
+            }
+            if (res?.lastEntry?.lastEntryDate || nextFromDate) {
+              setLastEntryDate(res?.lastEntry?.lastEntryDate || nextFromDate);
+            }
           } catch {
             const currentSrNum = parseInt(data.srNumber || '1', 10);
             nextSr = String(isNaN(currentSrNum) ? 1 : currentSrNum + 1);
+            if (nextFromDate) {
+              setLastEntryDate(nextFromDate);
+            }
           }
+          const finalFirstBlockDate = nextFromDate || formatDateForInput(lastEntryDate) || '';
           setAutoNewSr(nextSr);
           setCurrentRecordId(null);
           reset({
@@ -721,7 +753,7 @@ const AddStatuteForm = () => {
             section: '',
             heading: getValues('heading') || '',
             blocks: [
-              { id: `new-block-${Date.now()}-1`, sectionHeading: '', fromDate: '', toDate: '', detail: '', attachments: [] }
+              { id: `new-block-${Date.now()}-1`, sectionHeading: '', fromDate: finalFirstBlockDate, toDate: '', detail: '', attachments: [] }
             ]
           });
         }

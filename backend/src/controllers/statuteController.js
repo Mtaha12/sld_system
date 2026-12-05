@@ -866,8 +866,9 @@ export const getLatestStatuteMeta = async (req, res, next) => {
     }
 
     // Global fallback only if still empty
+    let latestGlobal = null;
     if (!law || !chapter) {
-      const latestGlobal = await Statute.findOne({ isDeleted: { $ne: true } })
+      latestGlobal = await Statute.findOne({ isDeleted: { $ne: true } })
         .sort({ srNumberInt: -1, _id: -1 })
         .select('law chapter heading department blocks')
         .lean();

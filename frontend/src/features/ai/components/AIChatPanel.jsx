@@ -20,7 +20,7 @@ const AIChatPanel = ({
   messages = [],
   onSendMessage,
   isLoading = false,
-  showWheel = true,
+  showWheel = false,
   onToggleWheel,
   showHistory = true,
   onToggleHistory,

@@ -113,7 +113,7 @@ const AIAssistantPage = () => {
         return JSON.parse(saved);
       }
     } catch (e) {}
-    return true;
+    return false;
   });
 
   const handleToggleWheel = () => {
