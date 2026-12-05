@@ -772,48 +772,111 @@ export const searchNotifications = async (queryText) => {
     if (sroYear && sroYear < 100) {
       sroYear = sroYear < 50 ? 2000 + sroYear : 1900 + sroYear;
     }
+    const docTypeMatch = cleanQ.match(/\b(circular|c\.?g\.?o\.?|s\.?r\.?o\.?)\b/i);
+    const requestedDocType = docTypeMatch ? docTypeMatch[1].replace(/\./g, '').toLowerCase() : null;
 
-    // A. Priority 1: Exact SRO Number in number or sroNumber (< 15ms)
+    const scoreNotifMatch = (n) => {
+      let score = 0;
+      const sroStr = String(n.sroNumber || '');
+      const subjStr = String(n.subject || '');
+      if (sroYear && (Number(n.year) === sroYear || sroStr.includes(String(sroYear)))) score += 100;
+      if (requestedDocType) {
+        const typeRx = new RegExp(`\\b${escapeRegex(requestedDocType)}\\b`, 'i');
+        if (typeRx.test(sroStr)) score += 60;
+        else if (typeRx.test(subjStr)) score += 30;
+      }
+      const numInt = parseInt(sroNum, 10);
+      const numClean = !isNaN(numInt) ? String(numInt) : sroNum;
+      if (String(n.number || '').replace(/^0+/, '') === numClean) score += 20;
+      if (new RegExp(`\\b0*${escapeRegex(numClean)}\\b`, 'i').test(sroStr)) score += 15;
+      return score;
+    };
+
+    // A. Priority 1: Exact SRO / Circular Number in number or sroNumber (< 15ms)
     if (sroNum) {
-      let directNumMatches = await Notification.find({
-        isDeleted: false,
+      const numInt = parseInt(sroNum, 10);
+      const numClean = !isNaN(numInt) ? String(numInt) : sroNum;
+      const numVariants = (!isNaN(numInt) && numInt >= 1 && numInt <= 9)
+        ? [numClean, '0' + numClean, sroNum]
+        : [sroNum, numClean];
+      const uniqueNumVariants = Array.from(new Set(numVariants));
+      const numBoundedRx = new RegExp(`(?:^|\\D)0*${escapeRegex(numClean)}(?:\\D|$)`, 'i');
+
+      const numCond = {
         $or: [
-          { number: sroNum },
-          { sroNumber: new RegExp(`\\b${escapeRegex(sroNum)}\\b`, 'i') }
+          { number: { $in: uniqueNumVariants } },
+          { sroNumber: numBoundedRx }
         ]
-      }).sort({ year: -1, createdAt: -1 }).limit(10).lean();
+      };
+
+      let directNumMatches = [];
+      if (sroYear) {
+        directNumMatches = await Notification.find({
+          isDeleted: false,
+          $and: [
+            numCond,
+            {
+              $or: [
+                { year: sroYear },
+                { sroNumber: new RegExp(escapeRegex(String(sroYear))) }
+              ]
+            }
+          ]
+        }).sort({ year: -1, createdAt: -1 }).limit(30).lean();
+      }
+
+      if (!directNumMatches || directNumMatches.length === 0) {
+        directNumMatches = await Notification.find({
+          isDeleted: false,
+          ...numCond
+        }).sort({ year: -1, createdAt: -1 }).limit(20).lean();
+      }
 
       if (directNumMatches && directNumMatches.length > 0) {
-        if (sroYear) {
-          directNumMatches.sort((a, b) => {
-            const aMatch = Number(a.year) === sroYear || String(a.sroNumber).includes(String(sroYear));
-            const bMatch = Number(b.year) === sroYear || String(b.sroNumber).includes(String(sroYear));
-            return (bMatch ? 1 : 0) - (aMatch ? 1 : 0);
-          });
-        }
-        return directNumMatches;
+        directNumMatches.sort((a, b) => scoreNotifMatch(b) - scoreNotifMatch(a));
+        return directNumMatches.slice(0, 10);
       }
     }
 
-    // B. Priority 2: SRO Number in Subject or Details
+    // B. Priority 2: SRO / Circular Number in Subject or Details
     if (sroNum) {
-      const contentResults = await Notification.find({
-        isDeleted: false,
+      const numInt = parseInt(sroNum, 10);
+      const numClean = !isNaN(numInt) ? String(numInt) : sroNum;
+      const numBoundedRx = new RegExp(`(?:^|\\D)0*${escapeRegex(numClean)}(?:\\D|$)`, 'i');
+      const contentCond = {
         $or: [
-          { subject: new RegExp(`\\b${escapeRegex(sroNum)}\\b`, 'i') },
-          { 'blocks.detail': new RegExp(`\\b${escapeRegex(sroNum)}\\b`, 'i') }
+          { subject: numBoundedRx },
+          { 'blocks.detail': numBoundedRx }
         ]
-      }).sort({ year: -1, createdAt: -1 }).limit(10).lean();
+      };
+
+      let contentResults = [];
+      if (sroYear) {
+        contentResults = await Notification.find({
+          isDeleted: false,
+          $and: [
+            contentCond,
+            {
+              $or: [
+                { year: sroYear },
+                { sroNumber: new RegExp(escapeRegex(String(sroYear))) },
+                { subject: new RegExp(escapeRegex(String(sroYear))) }
+              ]
+            }
+          ]
+        }).sort({ year: -1, createdAt: -1 }).limit(20).lean();
+      }
+
+      if (!contentResults || contentResults.length === 0) {
+        contentResults = await Notification.find({
+          isDeleted: false,
+          ...contentCond
+        }).sort({ year: -1, createdAt: -1 }).limit(15).lean();
+      }
 
       if (contentResults && contentResults.length > 0) {
-        if (sroYear) {
-          contentResults.sort((a, b) => {
-            const aMatch = Number(a.year) === sroYear || String(a.sroNumber).includes(String(sroYear));
-            const bMatch = Number(b.year) === sroYear || String(b.sroNumber).includes(String(sroYear));
-            return (bMatch ? 1 : 0) - (aMatch ? 1 : 0);
-          });
-        }
-        return contentResults;
+        contentResults.sort((a, b) => scoreNotifMatch(b) - scoreNotifMatch(a));
+        return contentResults.slice(0, 10);
       }
     }
 
@@ -3306,6 +3369,8 @@ export const normalizeLegalTypos = (str) => {
     .replace(/\bassesment\b/gi, 'assessment')
     .replace(/\binocrporated\b/gi, 'incorporated')
     .replace(/\binocme\b/gi, 'income')
+    .replace(/\badjudic(?:aioton|aton|aiton|ationn|tion)\b/gi, 'adjudication')
+    .replace(/\bimpug(?:ed|ned|nd)\b/gi, 'impugned')
     .replace(/\bexiting\s+company\b/gi, 'existing company');
 };
 
@@ -7034,7 +7099,7 @@ CRITICAL LEGAL & FACTUAL GUIDELINES FOR YOUR ANALYSIS (VERIFIED PAKISTANI STATUT
 
     const hasDigits = /\d/.test(normalizedQuery);
     const caseNoPrefixMatch = hasDigits ? normalizedQuery.match(/^(?:case|appeal|petition|writ\s*petition|suit|civil\s*revision|ptcl|c\.?\s*p\.?|c\.?\s*a\.?|w\.?\s*p\.?|i\.?\s*t\.?\s*a\.?|s\.?\s*t\.?\s*a\.?|c\.?\s*t\.?\s*r\.?)\s*(?:no\.?|#|nos\.?|[:\-])?\s*(\d.*)$/i) : null;
-    const isOtherCaseLawType = /\b(?:civil\s*tran|cr\.?\s*tran|cr\.?\s*bail|const\.?\s*p\.?|criminal\s*miscelleneous|spl:sales|i\.?t\.?r\.?a|hca\b|sindh\s*high\s*court|\(s\.?b\.?\)|\(d\.?b\.?\))\b/i.test(normalizedQuery) || /caselaw\.shc\.gov\.pk/i.test(cleanQuery);
+    const isOtherCaseLawType = (hasDigits && /\b(?:civil\s*tran|cr\.?\s*tran|cr\.?\s*bail|const\.?\s*p\.?|criminal\s*miscelleneous|spl:sales|i\.?t\.?r\.?a|hca\b|\(s\.?b\.?\)|\(d\.?b\.?\))\b/i.test(normalizedQuery)) || /caselaw\.shc\.gov\.pk/i.test(cleanQuery);
 
     const isCaseNumberPattern = Boolean(caseQueryInfo) || isOtherCaseLawType || (hasDigits && (
       Boolean(caseNoPrefixMatch) || 
@@ -7599,23 +7664,105 @@ CRITICAL LEGAL & FACTUAL GUIDELINES FOR YOUR ANALYSIS (VERIFIED PAKISTANI STATUT
             isDeleted: false
           };
 
-          // If a subtopic was requested (e.g. "Appellate Tribunal Inland Revenue orders on section 4c"), filter/rank by topic
+          // Resolve exact court string list for instant B-tree $in lookup when possible
+          let fastCourtFilter = courtFilter;
+          try {
+            const cNameLower = String(courtInfo?.courtName || courtQueryName || '').toLowerCase();
+            let cType = null;
+            if (/sindh/i.test(cNameLower)) cType = 'shc';
+            else if (/lahore/i.test(cNameLower)) cType = 'lhc';
+            else if (/peshawar/i.test(cNameLower)) cType = 'phc';
+            else if (/islamabad/i.test(cNameLower)) cType = 'ihc';
+            else if (/balochistan/i.test(cNameLower)) cType = 'bhc';
+            else if (/supreme/i.test(cNameLower)) cType = 'supreme';
+            else if (/tribunal|atir/i.test(cNameLower)) cType = 'tribunal';
+            if (cType) {
+              const exactCourts = await getCourtsByType(cType);
+              if (Array.isArray(exactCourts) && exactCourts.length > 0) {
+                fastCourtFilter = { ...courtFilter, court: { $in: exactCourts } };
+              }
+            }
+          } catch (_) {}
+
+          // Detect substantive topic terms when user asks for a specific legal topic in a court
+          const strippedForTopic = normalizedQuery
+            .replace(/\b(?:lahore|sindh|peshawar|islamabad|balochistan|supreme|high|court|of|pakistan|appellate|tribunal|inland|revenue|atir|federal|tax|ombudsman|fto|shc|lhc|phc|ihc|bhc|sc|please|provide|give|me|find|show|case|cases|law|laws|judgment|judgments|order|orders|ruling|rulings|decision|decisions|no|other|when|is|are|was|were|the|and|for|with|from|in|on|at|to|by)\b/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const topicTerms = extractSearchTokens(strippedForTopic, 3);
+          const hasSubstantiveTopic = Boolean(courtInfo?.topic) || topicTerms.length >= 2;
+
           let rawCourtCases = [];
           if (courtInfo && courtInfo.topic) {
             const topicEsc = escapeRegex(courtInfo.topic);
             const topicRegex = new RegExp(`\\b${topicEsc}\\b`, 'i');
             rawCourtCases = await Case.find({
-              ...courtFilter,
+              ...fastCourtFilter,
               $or: [
                 { headNote: topicRegex },
                 { principleLaw: topicRegex },
-                { judgment: topicRegex },
                 { 'laws.section': new RegExp(`^${topicEsc}$`, 'i') }
               ]
-            }).sort({ sldNumberInt: -1 }).limit(15).maxTimeMS(2500).lean();
+            })
+              .select('sldNumber mapYearPage citation caseTitle petitioners court judges decisionDate dated headNote references principleLaw laws lawyers caseNumber caseId')
+              .sort({ sldNumberInt: -1 })
+              .hint({ isDeleted: 1, court: 1, sldNumberInt: -1 })
+              .limit(15)
+              .maxTimeMS(2500)
+              .lean();
           }
 
-          if (rawCourtCases.length === 0) {
+          if (rawCourtCases.length === 0 && topicTerms.length >= 2) {
+            // Rank terms by specificity (longest/rarest terms first) and support key legal phrases like "time barred"
+            const hasTimeBarred = /\btime[\s-]*bar(?:red)?\b/i.test(normalizedQuery);
+            const rankedTerms = [...topicTerms].sort((a, b) => b.length - a.length);
+            const topTerms = rankedTerms.slice(0, 3).map(t => new RegExp(escapeRegex(t), 'i'));
+            const primaryRx = hasTimeBarred ? /time[\s-]*bar|barred\s+by\s+(?:time|limitation)/i : topTerms[0];
+            const secondaryRx = topTerms.find(rx => rx.source !== primaryRx.source) || topTerms[1] || primaryRx;
+
+            // 1. Try matching primary + secondary terms in headNote/principleLaw via fast indexed court scan (< 150ms)
+            rawCourtCases = await Case.find({
+              ...fastCourtFilter,
+              $and: [
+                { $or: [{ headNote: primaryRx }, { principleLaw: primaryRx }] },
+                { $or: [{ headNote: secondaryRx }, { principleLaw: secondaryRx }] }
+              ]
+            })
+              .select('sldNumber mapYearPage citation caseTitle petitioners court judges decisionDate dated headNote references principleLaw laws lawyers caseNumber caseId')
+              .sort({ sldNumberInt: -1 })
+              .hint({ isDeleted: 1, court: 1, sldNumberInt: -1 })
+              .limit(25)
+              .maxTimeMS(2500)
+              .lean();
+
+            // 2. Fallback to primary term alone in that court's headNotes if strict 2-term match yielded 0
+            if (rawCourtCases.length === 0) {
+              rawCourtCases = await Case.find({
+                ...fastCourtFilter,
+                $or: [{ headNote: primaryRx }, { principleLaw: primaryRx }]
+              })
+                .select('sldNumber mapYearPage citation caseTitle petitioners court judges decisionDate dated headNote references principleLaw laws lawyers caseNumber caseId')
+                .sort({ sldNumberInt: -1 })
+                .hint({ isDeleted: 1, court: 1, sldNumberInt: -1 })
+                .limit(25)
+                .maxTimeMS(2500)
+                .lean();
+            }
+
+            // Rank candidates by how many topic terms appear in headNote + principleLaw
+            if (rawCourtCases.length > 1) {
+              rawCourtCases.sort((a, b) => {
+                const aTxt = `${a.headNote || ''} ${a.principleLaw || ''}`.toLowerCase();
+                const bTxt = `${b.headNote || ''} ${b.principleLaw || ''}`.toLowerCase();
+                const aScore = topicTerms.reduce((acc, t) => acc + (aTxt.includes(t) ? 1 : 0), 0);
+                const bScore = topicTerms.reduce((acc, t) => acc + (bTxt.includes(t) ? 1 : 0), 0);
+                if (bScore !== aScore) return bScore - aScore;
+                return (parseInt(b.sldNumber, 10) || 0) - (parseInt(a.sldNumber, 10) || 0);
+              });
+            }
+          }
+
+          if (rawCourtCases.length === 0 && !hasSubstantiveTopic) {
             rawCourtCases = await Case.find(courtFilter)
               .sort({ sldNumberInt: -1 })
               .limit(15)

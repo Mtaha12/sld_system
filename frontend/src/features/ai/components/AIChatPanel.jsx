@@ -1186,7 +1186,7 @@ th { background-color: #f2f2f2; font-weight: bold; }
             className="bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-500 hover:to-amber-600 text-white h-[44px] px-5 rounded-xl flex items-center gap-2 shadow-sm font-bold text-sm sm:text-base shrink-0 active:scale-95 cursor-pointer"
           >
             <Scale className="w-4 h-4" />
-            <span className="hidden sm:inline">Draft & Analyze</span>
+            <span className="hidden sm:inline">Search & Analyze</span>
             <span className="sm:hidden">Send</span>
           </Button>
         </form>
