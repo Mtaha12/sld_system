@@ -450,9 +450,14 @@ const matchLookupEntries = (entries, needle, { exactOnly = false, maxHits = 400 
   return hits;
 };
 
+const filteredCountCache = new Map();
+const FILTERED_COUNT_CACHE_MAX = 250;
+const FILTERED_COUNT_CACHE_TTL = 2 * 60 * 1000;
+
 const invalidateAllCaseCaches = (refreshLookupInBackground = false) => {
   caseDetailCache.clear();
   searchResultsCache.clear();
+  filteredCountCache.clear();
   cachedTotalCasesCount = 0;
   manageCasesLandingCache = null;
   manageCasesLandingExpiresAt = 0;
@@ -474,12 +479,34 @@ const MANAGE_CASES_CACHE_TTL = 30 * 1000; // 30 seconds
 let cachedTotalCasesCount = 0;
 let cachedTotalCasesExpiresAt = 0;
 
-const getTotalCasesCount = async (query, hasFilter) => {
+const getTotalCasesCount = async (query, hasFilter, hintSpec = null) => {
   if (hasFilter) {
+    const cacheKey = JSON.stringify(query);
+    const cached = filteredCountCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.count;
+    }
     try {
-      return await Case.countDocuments(query).maxTimeMS(3500);
+      let q = Case.countDocuments(query).maxTimeMS(15000);
+      if (hintSpec) q = q.hint(hintSpec);
+      const count = await q;
+      if (filteredCountCache.size >= FILTERED_COUNT_CACHE_MAX) {
+        const oldest = filteredCountCache.keys().next().value;
+        filteredCountCache.delete(oldest);
+      }
+      filteredCountCache.set(cacheKey, { count, expiresAt: Date.now() + FILTERED_COUNT_CACHE_TTL });
+      return count;
     } catch {
-      return 1000;
+      if (hintSpec) {
+        try {
+          const count = await Case.countDocuments(query).maxTimeMS(15000);
+          filteredCountCache.set(cacheKey, { count, expiresAt: Date.now() + FILTERED_COUNT_CACHE_TTL });
+          return count;
+        } catch {
+          return null;
+        }
+      }
+      return null;
     }
   }
   const now = Date.now();
@@ -986,64 +1013,48 @@ export const getCases = async (req, res, next) => {
     const hasYear = Boolean((fromYear && String(fromYear).trim()) || (toYear && String(toYear).trim()));
     const hasMag = Boolean(magazine && magazine.trim());
 
+    let isPureMagYearQuery = false;
     if (hasMag && hasYear) {
       const fy = fromYear ? String(fromYear).trim() : '';
       const ty = toYear ? String(toYear).trim() : '';
       const magAliases = expandMagazineSearchAliases(magazine);
-      const magClean = magAliases.length > 1
-        ? `(?:${magAliases.map(escapeRegex).join('|')})`
-        : escapeRegex(magazine.trim());
+      const magVariants = Array.from(new Set(
+        magAliases.flatMap(a => [
+          a,
+          a.toUpperCase(),
+          a.toLowerCase(),
+          a.charAt(0).toUpperCase() + a.slice(1).toLowerCase()
+        ])
+      )).filter(Boolean);
 
       const elemMatchYear = {};
       if (fy && ty) {
-        elemMatchYear.$gte = fy;
-        elemMatchYear.$lte = ty;
+        if (fy === ty) {
+          // Exact single year match uses direct equality on index
+          Object.assign(elemMatchYear, { $eq: fy });
+        } else {
+          elemMatchYear.$gte = fy;
+          elemMatchYear.$lte = ty;
+        }
       } else if (fy) {
         elemMatchYear.$gte = fy;
       } else if (ty) {
         elemMatchYear.$lte = ty;
       }
 
-      const fromN = parseInt(fy, 10);
-      const toN = parseInt(ty, 10);
-      let yearPattern = '';
-      if (!isNaN(fromN) && !isNaN(toN) && toN >= fromN && (toN - fromN) <= 100) {
-        const yrs = [];
-        for (let y = fromN; y <= toN; y++) yrs.push(y);
-        yearPattern = `(?:${yrs.join('|')})`;
-      } else if (!isNaN(fromN) && isNaN(toN)) {
-        yearPattern = `(?:${fromN}|20[2-9][0-9])`;
-      } else if (isNaN(fromN) && !isNaN(toN)) {
-        yearPattern = `(?:19[0-9]{2}|20[0-2][0-9])`;
-      }
+      const pubElemMatch = {
+        mag: magVariants.length === 1 ? magVariants[0] : { $in: magVariants },
+        year: elemMatchYear.$eq ? elemMatchYear.$eq : elemMatchYear
+      };
 
-      const mapRegexList = [];
-      if (yearPattern) {
-        mapRegexList.push(
-          new RegExp(`(^|[^0-9])(${yearPattern})[^a-zA-Z0-9]+${magClean}([^a-zA-Z0-9]|$)`, 'i'),
-          new RegExp(`^\\s*${magClean}[^a-zA-Z0-9]+(${yearPattern})[^a-zA-Z0-9]+\\d+`, 'i')
-        );
-      }
-
-      const combinedMagYearConditions = [
-        {
-          publications: {
-            $elemMatch: {
-              mag: new RegExp(magClean, 'i'),
-              year: elemMatchYear
-            }
-          }
-        },
-        ...mapRegexList.map(r => ({ mapYearPage: r }))
-      ];
-
-      if (query.$or) {
-        query.$and = [{ $or: query.$or }, { $or: combinedMagYearConditions }];
-        delete query.$or;
+      if (!query.$or && !query.$and) {
+        query.publications = { $elemMatch: pubElemMatch };
+        isPureMagYearQuery = true;
       } else if (query.$and) {
-        query.$and.push({ $or: combinedMagYearConditions });
+        query.$and.push({ publications: { $elemMatch: pubElemMatch } });
       } else {
-        query.$or = combinedMagYearConditions;
+        query.$and = [{ $or: query.$or }, { publications: { $elemMatch: pubElemMatch } }];
+        delete query.$or;
       }
     } else if (hasYear) {
       const fy = fromYear ? String(fromYear).trim() : '';
@@ -1116,7 +1127,7 @@ export const getCases = async (req, res, next) => {
     // Pagination (allow up to 2000 for magazine search or range extractions)
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const rangeSpan = (minSld !== null && maxSld !== null) ? Math.max(1, maxSld - minSld + 1) : 2000;
-    const maxLimitAllowed = (magazine && magazine.trim() || isRangeSearch || req.query.includeJudgment === 'true') ? 2000 : 100;
+    const maxLimitAllowed = (magazine && magazine.trim() || isRangeSearch || req.query.includeJudgment === 'true') ? 10000 : 100;
     const defaultLimit = (magazine && magazine.trim()) ? 500 : (isRangeSearch ? rangeSpan : 25);
     const limitNum = Math.min(maxLimitAllowed, Math.max(1, parseInt(limit, 10) || defaultLimit));
     const skip = (pageNum - 1) * limitNum;
@@ -1207,6 +1218,8 @@ export const getCases = async (req, res, next) => {
         'publications.page': 1,
         'publications.year': 1
       };
+    } else if (isPureMagYearQuery && !query.$text && !query.$or) {
+      targetHint = { isDeleted: 1, 'publications.mag': 1, 'publications.year': 1, sldNumberInt: -1 };
     } else if (query.court && !query.$text && !query.$or) {
       targetHint = { isDeleted: 1, court: 1, sldNumberInt: -1 };
     } else if (query.caseNumber && !query.$text && !query.$or) {
@@ -1227,10 +1240,11 @@ export const getCases = async (req, res, next) => {
     };
 
     // Execute count + paginated query in parallel using fast indexed queries
-    const [totalItems, cases] = await Promise.all([
-      getTotalCasesCount(query, hasFilter),
+    const [rawTotalItems, cases] = await Promise.all([
+      getTotalCasesCount(query, hasFilter, targetHint),
       fetchCasesWithFallback()
     ]);
+    const totalItems = rawTotalItems !== null ? rawTotalItems : (skip + cases.length);
 
     let data = cases.map(formatCaseForFrontend);
     if (req.user?.isSpammer === true) {

@@ -743,7 +743,7 @@ const ManageCasesPage = () => {
       setIsLoading(true);
       try {
         const params = {
-          limit: 2000
+          limit: 10000
         };
         if (filters.subject) params.subject = filters.subject;
         if (filters.fromYear) params.fromYear = filters.fromYear;
