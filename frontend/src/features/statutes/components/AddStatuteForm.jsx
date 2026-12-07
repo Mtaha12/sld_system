@@ -686,14 +686,15 @@ const AddStatuteForm = () => {
 
       const isNext = isSaveAndNextRef.current;
       isSaveAndNextRef.current = false;
+      const isNewRecord = !targetId;
 
       if (targetId) {
         await statuteService.updateStatute(targetId || targetSr, payload);
         setShowSuccess(true);
       } else {
         const created = await statuteService.createStatute(payload);
-        if (created?.data?._id || created?._id) {
-          targetId = created?.data?._id || created?._id;
+        if (created?.data?._id || created?._id || created?.data?.id || created?.id) {
+          targetId = created?.data?._id || created?._id || created?.data?.id || created?.id;
           setCurrentRecordId(targetId);
         }
         setShowSuccess(true);
@@ -708,7 +709,7 @@ const AddStatuteForm = () => {
         await loadStatuteBySr(nextSr);
         setLoadFeedback({
           type: 'success',
-          message: `${targetId ? 'Updated' : 'Saved'}! Advanced to Statute SR #${nextSr}.`
+          message: `${!isNewRecord ? 'Updated' : 'Saved'}! Advanced to Statute SR #${nextSr}.`
         });
       } else {
         try {
@@ -720,9 +721,9 @@ const AddStatuteForm = () => {
           }));
         } catch {}
 
-        if (!targetId) {
+        if (isNewRecord) {
           let nextSr = '';
-          let nextFromDate = formatDateForInput(cleanedBlocks[0]?.fromDate || data?.blocks?.[0]?.fromDate || '');
+          let nextFromDate = formatDateForInput(data?.blocks?.[0]?.fromDate || '');
           try {
             const res = await statuteService.getNextSr();
             const currentSrNum = parseInt(targetSr || '1', 10);
