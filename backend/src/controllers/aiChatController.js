@@ -5716,11 +5716,12 @@ RESPONSE GUIDELINES:
     logger.warn('General AI Gemini query notice: ' + err.message);
 
     // Multi-channel local database fallback: cases, statutes, notifications, dictionary
+    const isCaseLawOnlyReq = /\b(?:case\s*laws?|caselaws?|precedents?|judgm?ents?)\b/i.test(cleanQuery);
     try {
       const [localCases, localStatutes, localNotifs, localDict] = await Promise.all([
         searchOtherCaseLaws(cleanQuery),
-        searchStatutes(cleanQuery),
-        searchNotifications(cleanQuery),
+        isCaseLawOnlyReq ? Promise.resolve([]) : searchStatutes(cleanQuery),
+        isCaseLawOnlyReq ? Promise.resolve([]) : searchNotifications(cleanQuery),
         searchDictionary(cleanQuery)
       ]);
 
@@ -6558,7 +6559,7 @@ export const runLegalIntelligenceEngine = async (userQuery, focusNode = null, ra
       /\b(?:income\s*tax\s*(?:ordinance|ordinace|ordinence|act)?|sales\s*tax\s*act?|customs\s*act?|companies\s*act?)\s*(?:section|sec\.?|art\.?|article)?\s*\d+/i.test(rawClean) ||
       /^\s*\d+[a-z0-9()]*\s*(?:of|in|under)\s+(?:the\s+)?(?:[a-zA-Z\s]+(?:ordinance|ordinace|ordinence|act|statute|rules?|code|constitution)|income\s*tax|sales\s*tax|customs|ito|sta|cpc|crpc|ppc)\b/i.test(rawClean) ||
       /^\s*(?:section|sec\.?|art\.?|article)?\s*\d+\s*\([a-z0-9]+\)\s*(?:of|in|under)?\s*(?:[a-zA-Z\s]+(?:ordinance|ordinace|ordinence|act|statute|rules?|code|constitution)|income\s*tax|sales\s*tax|customs|ito|sta)?\b/i.test(rawClean)
-    ) && !/\b(?:case\s*law|precedents?|judgm?ents?|citations?|rulings?|versus|vs\.?)\b/i.test(rawClean);
+    ) && !/\b(?:case\s*laws?|caselaws?|precedents?|judgm?ents?|citations?|rulings?|authorit(?:y|ies)|decisions?|versus|vs\.?)\b/i.test(rawClean);
 
     if (isStatuteQuery) {
       if (!canAccessStatutes) {
@@ -9373,11 +9374,13 @@ CRITICAL LEGAL & FACTUAL GUIDELINES FOR YOUR ANALYSIS (VERIFIED PAKISTANI STATUT
   let notifMatches = [];
   let taxMatches = [];
 
+  const isCaseLawOnlyQuery = /\b(?:case\s*laws?|caselaws?|precedents?|judgm?ents?)\b/i.test(cleanQuery);
+
   try {
     [dictMatches, statMatches, notifMatches, taxMatches] = await Promise.all([
       searchDictionary(cleanQuery),
-      searchStatutes(cleanQuery),
-      searchNotifications(cleanQuery),
+      isCaseLawOnlyQuery ? Promise.resolve([]) : searchStatutes(cleanQuery),
+      isCaseLawOnlyQuery ? Promise.resolve([]) : searchNotifications(cleanQuery),
       searchTaxCards(cleanQuery)
     ]);
   } catch (omniErr) {
