@@ -8,6 +8,7 @@ import logger from '../utils/logger.js';
 import mongoose from 'mongoose';
 import { adjustSrOnDelete } from '../utils/resequenceSr.js';
 import { getBoardStatuteAndNotificationCounts, invalidateBoardCountsCache } from '../utils/dashboardBoardStats.js';
+import { enforceDailyDownloadQuota } from '../utils/downloadQuotaGuard.js';
 
 /**
  * Format notification for frontend representation
@@ -320,6 +321,10 @@ export const getNotificationById = async (req, res, next) => {
     }
 
     if (req.user) {
+      const quotaCheck = await enforceDailyDownloadQuota(req, 'notification', n.notificationId || n.srNumber || n._id);
+      if (!quotaCheck.allowed) {
+        return res.status(quotaCheck.status || 429).json({ success: false, message: quotaCheck.message });
+      }
       const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '');
       UserActivity.create({
         activityType: 'notification',

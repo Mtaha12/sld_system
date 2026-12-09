@@ -17,6 +17,7 @@ import { adjustSrOnDelete } from '../utils/resequenceSr.js';
 import { sanitizeAttachments as sanitizeAttachmentsStorage } from '../utils/attachmentStorage.js';
 import { cleanLegalPlainText } from '../utils/textSanitizer.js';
 import { expandMagazineSearchAliases } from '../utils/priorityOrdering.js';
+import { enforceDailyDownloadQuota, enforceSequentialScrapingGuard } from '../utils/downloadQuotaGuard.js';
 
 const escapeRegex = (string) => {
   if (string == null) return '';
@@ -1493,6 +1494,29 @@ export const getCaseBySld = async (req, res, next) => {
 
     const cached = getCachedCase(`sld_${cleanSld.toLowerCase()}`);
     if (cached) {
+      if (req.user) {
+        const seqCheck = await enforceSequentialScrapingGuard(req, cached);
+        if (!seqCheck.allowed) {
+          return res.status(seqCheck.status || 403).json({ success: false, message: seqCheck.message });
+        }
+        const quotaCheck = await enforceDailyDownloadQuota(req, 'case', cached.caseId || cached.sldNumber || cached._id);
+        if (!quotaCheck.allowed) {
+          return res.status(quotaCheck.status || 429).json({ success: false, message: quotaCheck.message });
+        }
+        const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '');
+        UserActivity.create({
+          activityType: 'case',
+          userId: req.user._id,
+          loginId: req.user.loginId || req.user.username || req.user.email,
+          fullName: req.user.fullName || req.user.username,
+          agency: req.user.agencyName || 'General',
+          documentId: cached.caseId || cached.sldNumber,
+          documentNumber: cached.sldNumber || cached.caseId,
+          documentTitle: (cached.petitioners && cached.petitioners[0]) || (cached.caseNumber && cached.caseNumber[0]) || 'Case Law Record',
+          ipAddress: clientIp,
+          dated: new Date(),
+        }).catch(() => {});
+      }
       const payload = req.user?.isSpammer === true ? spoofCase(cached) : cached;
       return res.status(200).json({
         success: true,
@@ -1536,6 +1560,14 @@ export const getCaseBySld = async (req, res, next) => {
     }
 
     if (req.user) {
+      const seqCheck = await enforceSequentialScrapingGuard(req, c);
+      if (!seqCheck.allowed) {
+        return res.status(seqCheck.status || 403).json({ success: false, message: seqCheck.message });
+      }
+      const quotaCheck = await enforceDailyDownloadQuota(req, 'case', c.caseId || c.sldNumber || c._id);
+      if (!quotaCheck.allowed) {
+        return res.status(quotaCheck.status || 429).json({ success: false, message: quotaCheck.message });
+      }
       const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '');
       UserActivity.create({
         activityType: 'case',
@@ -1568,53 +1600,6 @@ export const getCaseBySld = async (req, res, next) => {
   }
 };
 
-
-/**
- * Detects sequential case law downloading by serial number (e.g. 2026 SLD 1, 2026 SLD 2, 2026 SLD 3...).
- * Automatically blocks the user ID after the configured threshold (default 10).
- */
-const enforceSequentialScrapingGuard = async (req, caseDoc) => {
-  if (!req?.user || req.user.role === 'Administrator') return { allowed: true };
-
-  try {
-    const user = await User.findById(req.user._id);
-    if (!user) return { allowed: true };
-
-    if (String(user.status).toUpperCase() === 'INACTIVE') {
-      return { allowed: false, message: 'Account suspended. Please contact administrator.' };
-    }
-
-    const sldNum = parseInt(caseDoc?.sldNumber || caseDoc?.sldNumberInt || 0, 10);
-    if (sldNum > 0) {
-      const lastSr = user.lastDownloadedCaseSr || 0;
-      const threshold = user.sequentialDownloadBlockThreshold || 10;
-
-      if (lastSr > 0 && sldNum === lastSr + 1) {
-        user.sequentialDownloadCount = (user.sequentialDownloadCount || 1) + 1;
-        if (user.sequentialDownloadCount >= threshold) {
-          user.status = 'INACTIVE';
-          user.isSpammer = true;
-          await user.save();
-          clearUserSessionCache(user._id);
-          logger.warn(`[Anti-Scraping] Blocked user ${user.username} after ${user.sequentialDownloadCount} sequential case law downloads.`);
-          return {
-            allowed: false,
-            message: `Account blocked: Automated sequential case law downloading detected (${user.sequentialDownloadCount} consecutive downloads). Contact administration.`
-          };
-        }
-      } else {
-        user.sequentialDownloadCount = 1;
-      }
-
-      user.lastDownloadedCaseSr = sldNum;
-      await user.save();
-    }
-    return { allowed: true };
-  } catch (err) {
-    logger.error('Sequential guard check error:', err);
-    return { allowed: true };
-  }
-};
 
 export const getCaseById = async (req, res, next) => {
   try {
@@ -1656,6 +1641,29 @@ export const getCaseById = async (req, res, next) => {
 
     const cached = getCachedCase(`id_${rawId.toLowerCase()}`);
     if (cached) {
+      if (req.user) {
+        const seqCheck = await enforceSequentialScrapingGuard(req, cached);
+        if (!seqCheck.allowed) {
+          return res.status(seqCheck.status || 403).json({ success: false, message: seqCheck.message });
+        }
+        const quotaCheck = await enforceDailyDownloadQuota(req, 'case', cached.caseId || cached.sldNumber || cached._id);
+        if (!quotaCheck.allowed) {
+          return res.status(quotaCheck.status || 429).json({ success: false, message: quotaCheck.message });
+        }
+        const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '');
+        UserActivity.create({
+          activityType: 'case',
+          userId: req.user._id,
+          loginId: req.user.loginId || req.user.username || req.user.email,
+          fullName: req.user.fullName || req.user.username,
+          agency: req.user.agencyName || 'General',
+          documentId: cached.caseId || cached.sldNumber,
+          documentNumber: cached.sldNumber || cached.caseId,
+          documentTitle: (cached.petitioners && cached.petitioners[0]) || (cached.caseNumber && cached.caseNumber[0]) || 'Case Law Record',
+          ipAddress: clientIp,
+          dated: new Date(),
+        }).catch(() => {});
+      }
       const payload = req.user?.isSpammer === true ? spoofCase(cached) : cached;
       return res.status(200).json({
         success: true,
@@ -1715,6 +1723,14 @@ export const getCaseById = async (req, res, next) => {
     }
 
     if (req.user) {
+      const seqCheck = await enforceSequentialScrapingGuard(req, c);
+      if (!seqCheck.allowed) {
+        return res.status(seqCheck.status || 403).json({ success: false, message: seqCheck.message });
+      }
+      const quotaCheck = await enforceDailyDownloadQuota(req, 'case', c.caseId || c.sldNumber || c._id);
+      if (!quotaCheck.allowed) {
+        return res.status(quotaCheck.status || 429).json({ success: false, message: quotaCheck.message });
+      }
       const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '');
       UserActivity.create({
         activityType: 'case',

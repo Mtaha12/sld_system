@@ -82,6 +82,7 @@ userActivitySchema.plugin(autoUniqueIdPlugin, {
 
 userActivitySchema.index({ activityType: 1, dated: -1 });
 userActivitySchema.index({ loginId: 1, dated: -1 });
+userActivitySchema.index({ userId: 1, activityType: 1, dated: -1 });
 
 const UserActivity = mongoose.model('UserActivity', userActivitySchema);
 

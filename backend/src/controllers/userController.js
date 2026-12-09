@@ -2,6 +2,7 @@ import User from '../models/User.js';
 import bcrypt from 'bcryptjs';
 import logger from '../utils/logger.js';
 import { clearUserSessionCache } from '../middleware/authMiddleware.js';
+import { clearUserQuotaCache } from '../utils/downloadQuotaGuard.js';
 
 const parseBoolean = (val, defaultValue = true) => {
   if (val === undefined || val === null) return defaultValue;
@@ -353,9 +354,14 @@ export const updateUser = async (req, res, next) => {
     if (req.body.downloadLimitNotification !== undefined) user.downloadLimitNotification = Number(req.body.downloadLimitNotification) || 25;
     if (req.body.downloadLimitCaseLaw !== undefined) user.downloadLimitCaseLaw = Number(req.body.downloadLimitCaseLaw) || 50;
     if (req.body.sequentialDownloadBlockThreshold !== undefined) user.sequentialDownloadBlockThreshold = Number(req.body.sequentialDownloadBlockThreshold) || 10;
+    if (String(user.status).toUpperCase() === 'ACTIVE') {
+      user.sequentialDownloadCount = 0;
+      user.lastDownloadedCaseSr = 0;
+    }
 
     await user.save();
     clearUserSessionCache(user._id);
+    clearUserQuotaCache(user._id);
     logger.info(`[User Updated] Admin updated user: ${user.username}`);
 
     const userObj = user.toObject();

@@ -7,6 +7,7 @@ import { sanitizeBlocksAttachments as sanitizeBlocksAttachmentsStorage, sanitize
 import { adjustSrOnDelete } from '../utils/resequenceSr.js';
 import { getBoardStatuteAndNotificationCounts, invalidateBoardCountsCache } from '../utils/dashboardBoardStats.js';
 import { sortLawNamesWithPriority } from '../utils/priorityOrdering.js';
+import { enforceDailyDownloadQuota } from '../utils/downloadQuotaGuard.js';
 
 /**
  * Ensures sanitizeBlocksAttachments is safely defined in all execution environments
@@ -321,6 +322,10 @@ export const getStatuteById = async (req, res, next) => {
     }
 
     if (req.user) {
+      const quotaCheck = await enforceDailyDownloadQuota(req, 'statute', s.statuteId || s.srNumber || s._id);
+      if (!quotaCheck.allowed) {
+        return res.status(quotaCheck.status || 429).json({ success: false, message: quotaCheck.message });
+      }
       const clientIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '');
       UserActivity.create({
         activityType: 'statute',
