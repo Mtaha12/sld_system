@@ -12,7 +12,7 @@ const cleanHeadingText = (raw) => {
   if (!raw) return '';
   let s = raw.trim();
   // Strip emojis at start (e.g. ⚖️, 📜, 🏛️, 📋, 📌, 🛡️, etc.)
-  s = s.replace(/^[\p{Extended_Pictographic}\p{Emoji}\u200d\uFE0F\s]+/u, '');
+  s = s.replace(/^[\p{Extended_Pictographic}\u200d\uFE0F\s]+/u, '');
   // Strip all asterisks, hashes, underscores from everywhere in heading
   s = s.replace(/[*#_~`]+/g, ' ');
   // Strip trailing colons or dashes
@@ -24,7 +24,7 @@ const cleanHeadingText = (raw) => {
  * Formats inline bold, italic, code, and links safely
  * Also cleans up ANY stray/unclosed asterisks so no raw ** ever appears
  */
-const formatInlineText = (text) => {
+const formatInlineMarkup = (text) => {
   if (!text) return '';
   let html = text.trim();
 
@@ -49,19 +49,26 @@ const formatInlineText = (text) => {
   // Inline code / placeholders (`code`)
   html = html.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-mono font-semibold border border-amber-500/20">$1</code>');
 
-  // Markdown links: [text](url)
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, linkText, url) => {
-    const rawUrl = String(url || '').trim();
-    const resolvedUrl = (rawUrl.startsWith('/') && !rawUrl.startsWith('//')) ? getResolvedBackendUrl(rawUrl) : rawUrl;
-    return `<a href="${resolvedUrl}" target="_blank" rel="noopener noreferrer" class="text-amber-600 dark:text-amber-400 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer">${linkText} <span class="text-[10px]">↗</span></a>`;
-  });
-
-  // Autolink bare URLs (http:// or https://) not already enclosed in an anchor tag
-  html = html.replace(/(^|[^"=])(https?:\/\/[^\s<>'"]+)/g, (match, prefix, rawUrl) => {
-    return `${prefix}<a href="${rawUrl}" target="_blank" rel="noopener noreferrer" class="text-amber-600 dark:text-amber-400 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer">${rawUrl} <span class="text-[10px]">↗</span></a>`;
-  });
-
   return html;
+};
+
+const formatInlineText = (text) => {
+  if (!text) return '';
+  const links = [];
+  const source = text.replace(/\0/g, '').replace(/`[^`]+`|\[([^\]\r\n]+)\]\(([^)\r\n]+)\)|(https?:\/\/[^\s<>'"]+)/gi,
+    (match, label, destination, bareUrl) => {
+      if (!destination && !bareUrl) return match;
+      const url = (destination || bareUrl).trim();
+      if (!/^(?:https?:\/\/|\/(?!\/))/i.test(url) || /[\\\s\u0000-\u001f\u007f]/.test(url)) {
+        return label || match;
+      }
+
+      const href = (url.startsWith('/') ? getResolvedBackendUrl(url) : url)
+        .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      links.push(`<a href="${href}" target="_blank" rel="noopener noreferrer" class="text-amber-600 dark:text-amber-400 hover:underline font-bold inline-flex items-center gap-0.5 cursor-pointer">${formatInlineMarkup(label || bareUrl)} <span class="text-[10px]">↗</span></a>`);
+      return `\0${links.length - 1}\0`;
+    });
+  return formatInlineMarkup(source).replace(/\0(\d+)\0/g, (_, index) => links[index]);
 };
 
 /**
@@ -147,7 +154,8 @@ const parseContentToBlocks = (rawText) => {
   cleanText = cleanText.replace(/([^\n])\s+(\([a-z\d]+\))\s+/gi, '$1\n\n$2 ');
 
   // 3. Break embedded numbered points (e.g. " 1. In the wealth ... 2. In the wealth ...")
-  cleanText = cleanText.replace(/([^\n])\s+(\b[1-9]\d?\.)\s+/g, '$1\n\n$2 ');
+  cleanText = cleanText.replace(/(^[ \t]*#{1,6}[ \t].*$)|(\S)[ \t]+(\b[1-9]\d?\.)[ \t]+/gm,
+    (match, heading, preceding, number) => heading || `${preceding}\n\n${number} `);
 
   // 4. Break embedded SUBJECT: or SHOW CAUSE lines into bold headings
   cleanText = cleanText.replace(/([^\n])\s+(SUBJECT:\s*[^\n.]+)\.?/gi, '$1\n\n**$2**\n\n');
@@ -466,27 +474,24 @@ const LegalMarkdownRenderer = ({ text, onCopy }) => {
     if (!link) return;
     const href = link.getAttribute('href');
     if (!href) return;
+    const url = new URL(link.href);
+    const isCourtUrl = /(?:^|\.)(?:supremecourt\.gov\.pk|lhc\.gov\.pk|caselaw\.shc\.gov\.pk)$/i.test(url.hostname);
+    const viewerEndpoint = getResolvedBackendUrl('/api/other-cases/view-document');
+    const isAppUrl = url.origin === window.location.origin || url.origin === new URL(viewerEndpoint, window.location.href).origin;
 
     // Intercept document views, court downloads, PDFs, and API preview endpoints
     if (
-      href.includes('/api/other-cases/view-document') ||
-      href.includes('/other-cases/view-document') ||
-      href.includes('/uploads/') ||
-      href.endsWith('.pdf') ||
-      href.includes('supremecourt.gov.pk') ||
-      href.includes('lhc.gov.pk') ||
-      href.includes('caselaw.shc.gov.pk')
+      isCourtUrl || (isAppUrl && (
+        url.pathname.includes('/other-cases/view-document') ||
+        url.pathname.includes('/uploads/') ||
+        /\.pdf$/i.test(url.pathname)
+      ))
     ) {
       e.preventDefault();
       const title = link.textContent.replace('↗', '').trim();
       let targetHref = href;
-      if (
-        href.includes('supremecourt.gov.pk') ||
-        href.includes('lhc.gov.pk') ||
-        href.includes('caselaw.shc.gov.pk')
-      ) {
-        const proxyBase = getResolvedBackendUrl('/api/other-cases/view-document');
-        targetHref = `${proxyBase}?url=${encodeURIComponent(href)}`;
+      if (isCourtUrl) {
+        targetHref = `${viewerEndpoint}?url=${encodeURIComponent(href)}`;
       } else if (targetHref.startsWith('/') && !targetHref.startsWith('//')) {
         targetHref = getResolvedBackendUrl(targetHref);
       }

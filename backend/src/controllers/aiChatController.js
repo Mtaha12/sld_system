@@ -5886,6 +5886,74 @@ function buildHeuristicDocumentAnalysis(fileName, combinedDocText, userQuery, ma
 /**
  * Robust Attached Document Q&A, Summarization & Crux Extraction Dispatcher
  */
+const attachmentPrecedentCitation = /\bPLD[ \t]+(\d{4})[ \t]+([A-Z]{2,16})[ \t]+(\d{1,7})\b|\b(\d{4})\)?[ \t]+(PLD[ \t]+[A-Z]{2,16}|(?:\d{1,4}[ \t]+)?(?:SLD|SCMR|PTD|PTCL|PLC(?:[ \t]+CS)?|CLC|PCRLJ|MLD|YLR|TAX|CTR|CLD|PLJ|THLN|SCP|LHC|SHC(?:[ \t]+(?:KHI|HYD|SUK))?|IHC|PHC|BHC|ATIR))[ \t]+(\d{1,7})\b/gi;
+const isPdfDocumentUrl = url => /\.pdf(?:[?#]|$)/i.test(url);
+
+const getStoredPrecedentDocumentUrl = (value) => {
+  if (!value || /[\\\u0000-\u001f\u007f]/.test(value)) return '';
+  const local = /^\/?(?:uploads|reference_views)\//i.test(value);
+  if (!local && !/^https?:\/\//i.test(value)) return '';
+  try {
+    const url = new URL(local ? `/${value.replace(/^\//, '')}` : value, 'https://sld.invalid');
+    if (url.username || url.password) return '';
+    if (local && !/^\/(?:uploads|reference_views)\//i.test(url.pathname)) return '';
+    return (local ? `${url.pathname}${url.search}${url.hash}` : url.href)
+      .replace(/[()]/g, c => c === '(' ? '%28' : '%29');
+  } catch {
+    return '';
+  }
+};
+
+const formatAttachmentPrecedentSources = async (responseText) => {
+  const citations = new Map();
+  for (const [, pldYear, pldCourt, pldPage, year, report, page] of responseText.matchAll(attachmentPrecedentCitation)) {
+    const publication = (pldCourt ? `PLD ${pldCourt}` : report).toUpperCase().replace(/\s+/g, ' ');
+    const citationYear = pldYear || year;
+    const citationPage = pldPage || page;
+    const yearFirst = `${citationYear} ${publication} ${citationPage}`;
+    const label = publication.startsWith('PLD ') ? `PLD ${citationYear} ${publication.slice(4)} ${citationPage}` : yearFirst;
+    if (citations.has(label)) continue;
+
+    const reportFirst = label !== yearFirst ? label : `${publication} ${citationYear} ${citationPage}`;
+    citations.set(label, [label, yearFirst, reportFirst, `(${citationYear}) ${publication} ${citationPage}`]);
+  }
+  if (!citations.size) return '';
+
+  const keys = [...new Set([...citations.values()].flat())];
+  const results = await Promise.allSettled([
+    Case.find({ isDeleted: false, mapYearPage: { $in: keys } })
+      .select('mapYearPage attachments attachmentsData attachment downloadLink pdfUrl')
+      .hint({ isDeleted: 1, mapYearPage: 1 }).limit(60).maxTimeMS(500).lean(),
+    OtherCaseLaw.find({ isDeleted: false, citation: { $in: keys } })
+      .select('citation caseNoLink downloadLink attachment')
+      .hint({ isDeleted: 1, citation: 1 }).limit(60).maxTimeMS(500).lean()
+  ]);
+  if (results.some(result => result.status === 'rejected')) {
+    logger.warn('Attached document precedent lookup did not complete for every case collection');
+  }
+  const [cases, otherCases] = results.map(result => result.status === 'fulfilled' ? result.value : []);
+
+  const lines = Array.from(citations, ([label, variants]) => {
+    const matches = cases.filter(record => record.mapYearPage?.some(citation => variants.includes(citation)));
+    const archives = otherCases.filter(record => variants.includes(record.citation));
+    const pdf = matches.flatMap(getCaseAttachmentLinks).map(({ url }) => getStoredPrecedentDocumentUrl(url))
+      .find(isPdfDocumentUrl);
+    if (pdf) return `- ${label} · [Open judgment PDF](${pdf})`;
+
+    const archiveUrls = archives.flatMap(record => [record.downloadLink, record.attachment, record.caseNoLink])
+      .map(getStoredPrecedentDocumentUrl).filter(Boolean);
+    const archivePdf = archiveUrls.find(isPdfDocumentUrl);
+    if (archivePdf) return `- ${label} · [Open judgment PDF](${archivePdf})`;
+    if (archiveUrls.length) return `- ${label} · [Open judgment document](${archiveUrls[0]})`;
+
+    const record = matches[0] || archives[0];
+    if (record) return `- ${label} · [Open case record](/cases/view/${encodeURIComponent(record._id)}) (PDF unavailable)`;
+    return `- ${label} · No case document verified in SLD.`;
+  });
+
+  return `\n\n### Cited Case Documents\n\n${lines.join('\n')}`;
+};
+
 export const handleDocumentAnalysisQuery = async (queryText, rawAttachments = [], requestingUser = null) => {
   const attachments = parseAllAIAttachments(rawAttachments);
   if (!attachments || attachments.length === 0) return null;
@@ -5917,6 +5985,9 @@ export const handleDocumentAnalysisQuery = async (queryText, rawAttachments = []
 
   const cleanQ = (queryText || '').trim();
   const isCruxOnly = /\b(?:2\s*lines?|two\s*lines?|crux|ratio|gist|brief\s*summary|nutshell)\b/i.test(cleanQ);
+  const { isCaseLawRequest, isSummaryRequest } = detectResponseIntent(cleanQ);
+  const isPrecedentRequest = !isCruxOnly && !isSummaryRequest && (isCaseLawRequest || /\bcase\s*laws\b/i.test(cleanQ));
+  const canAccessCases = !requestingUser || requestingUser.role === 'Administrator' || requestingUser.allowAllForms === true || requestingUser.displayCase !== false;
 
   // 1. Authoritative Database Citation & Case Resolution
   let matchedDbCase = null;
@@ -5925,7 +5996,7 @@ export const handleDocumentAnalysisQuery = async (queryText, rawAttachments = []
     const citMatch = citationSearchText.match(/\b(19\d\d|20\d\d)\s*(SLD|PTD|SCMR|PLC|CLC|PCrLJ|PLD|MLD|YLR|TAX|CTR|CLD)\s*(\d+)\b/i);
     const sldNumMatch = citationSearchText.match(/\bSLD\s*(?:#|No\.?|Number)?\s*(\d{1,6})\b/i);
 
-    if (citMatch) {
+    if (canAccessCases && citMatch) {
       const year = citMatch[1];
       const mag = citMatch[2].toUpperCase();
       const page = citMatch[3];
@@ -5938,7 +6009,7 @@ export const handleDocumentAnalysisQuery = async (queryText, rawAttachments = []
         ],
         isDeleted: { $ne: true }
       }).lean();
-    } else if (sldNumMatch) {
+    } else if (canAccessCases && sldNumMatch) {
       const sldNum = sldNumMatch[1];
       matchedDbCase = await Case.findOne({
         $or: [
@@ -5986,7 +6057,7 @@ CRITICAL INSTRUCTIONS:
    - **🎯 Operative Decision & Relief**: The final ruling (e.g. Appeal Allowed / Dismissed / Remanded / Impugned Order Set Aside).
 3. If the user asks for a crux (e.g. 2-line crux, ratio, gist), provide STRICTLY the concise legal crux/ratio in the requested length without boilerplate.
 4. If the user asks a specific question about dates, parties, clauses, or rulings, directly and precisely answer their question.
-5. NEVER print negative generic boilerplate like "NOT SPECIFIED IN THE PROVIDED TEXT" or "Operative Decision: Not specified in the provided text". If a specific procedural item (like judge name) is not explicitly present in a brief bulletin or excerpt, deduce what is available from the context and focus on the substantive legal issues and findings.`;
+5. NEVER print negative generic boilerplate like "NOT SPECIFIED IN THE PROVIDED TEXT" or "Operative Decision: Not specified in the provided text". If a specific procedural item (like judge name) is not explicitly present in a brief bulletin or excerpt, deduce what is available from the context and focus on the substantive legal issues and findings.${isPrecedentRequest ? '\n6. Give the full reported citation for each precedent, including the court abbreviation for PLD citations. Omit uncertain authorities and all URLs. The application supplies document links.' : ''}`;
 
   const userPrompt = `USER REQUEST: "${cleanQ || 'Provide a concise judicial crux and analysis of this document.'}"
 
@@ -6008,6 +6079,11 @@ ${limitContext(combinedDocText || `[Attached file: ${fileName}]`, 40000)}${dbEnr
 
   if (!responseText || responseText.trim().length < 20) {
     responseText = buildHeuristicDocumentAnalysis(fileName, combinedDocText, cleanQ, matchedDbCase);
+  } else if (isPrecedentRequest) {
+    responseText = responseText.trim()
+      .replace(/\[([^\]\n]+)\]\([^\n)]+\)/g, '$1')
+      .replace(/https?:\/\/[^\s<>'"\])]+/gi, '');
+    if (canAccessCases) responseText += await formatAttachmentPrecedentSources(responseText);
   }
 
   const matchedCaseFormatted = matchedDbCase ? {
