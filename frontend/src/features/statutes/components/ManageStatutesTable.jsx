@@ -12,7 +12,8 @@ import {
   AlertTriangle, 
   CheckCircle2, 
   FileText,
-  ExternalLink 
+  ExternalLink,
+  FileDown
 } from 'lucide-react';
 import Button from '../../../components/ui/Button';
 import DatePicker from '../../../components/ui/DatePicker';
@@ -94,6 +95,10 @@ const ManageStatutesTable = ({
   const [modalError, setModalError] = useState('');
   const [availableLaws, setAvailableLaws] = useState([]);
   const [isUpdatingDate, setIsUpdatingDate] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportLaw, setExportLaw] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [isExportingLaw, setIsExportingLaw] = useState(false);
   const [viewModalItem, setViewModalItem] = useState(null);
   const [deleteModalItem, setDeleteModalItem] = useState(null);
   const [deleteConfirmationInput, setDeleteConfirmationInput] = useState('');
@@ -136,7 +141,7 @@ const ManageStatutesTable = ({
       })
       .catch(err => console.warn('Could not load distinct laws:', err));
   }, []);
-  const [sortConfig, setSortConfig] = useState({ key: null, direction: null });
+  const [sortConfig, setSortConfig] = useState({ key: 'id', direction: 'desc' });
   const isServerPaginated = Boolean(serverPaginated || propTotalItems !== undefined);
   const itemsPerPage = isServerPaginated ? 100 : 100;
 
@@ -153,13 +158,11 @@ const ManageStatutesTable = ({
 
   const sortedStatutes = useMemo(() => {
     if (!sortConfig.key || !sortConfig.direction) {
-      // Default: section-wise ascending order, then srNumber ascending
+      // Default: Serial Number (ID) descending (latest on top)
       return [...statutes].sort((a, b) => {
-        const secDiff = compareSections(a.section, b.section);
-        if (secDiff !== 0) return secDiff;
         const srA = Number(a.srNumber || a.id || 0);
         const srB = Number(b.srNumber || b.id || 0);
-        return srA - srB;
+        return srB - srA;
       });
     }
 
@@ -272,6 +275,128 @@ const ManageStatutesTable = ({
     setIsUpdatingDate(false);
   };
 
+  const closeExportModal = () => {
+    setIsExportModalOpen(false);
+    setExportLaw('');
+    setExportError('');
+    setIsExportingLaw(false);
+  };
+
+  const escapeHtml = (str) => String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+  const formatBlockDetailForWord = (detail) => {
+    if (!detail) return '';
+    const str = String(detail).trim();
+    if (/<[a-z][\s\S]*>/i.test(str)) return str;
+    return escapeHtml(str).replace(/\r?\n/g, '<br/>');
+  };
+
+  const formatBlockDate = (dVal) => {
+    if (!dVal) return '';
+    const d = new Date(dVal);
+    if (isNaN(d.getTime())) return String(dVal);
+    return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`;
+  };
+
+  const handleExportLawWord = async () => {
+    setExportError('');
+    const selectedLaw = exportLaw.trim();
+    if (!selectedLaw) {
+      setExportError('Please select a Law to export.');
+      return;
+    }
+
+    try {
+      setIsExportingLaw(true);
+      const res = await statuteService.exportLawStatutes(selectedLaw);
+      const records = Array.isArray(res?.data) ? res.data : [];
+      if (records.length === 0) {
+        setExportError(`No sections found for "${selectedLaw}".`);
+        return;
+      }
+
+      const lawTitle = res.law || selectedLaw;
+      const sectionsHtml = records.map((rec, idx) => {
+        const blocks = Array.isArray(rec.blocks) ? rec.blocks : [];
+        const blocksHtml = blocks.map((b) => {
+          const bHeading = b.sectionHeading ? `<p style="margin:4px 0 6px 0;font-weight:bold;color:#1f2937;">${escapeHtml(b.sectionHeading)}</p>` : '';
+          const dateParts = [
+            b.fromDate ? `From: ${escapeHtml(formatBlockDate(b.fromDate))}` : '',
+            b.toDate ? `To: ${escapeHtml(formatBlockDate(b.toDate))}` : ''
+          ].filter(Boolean);
+          const bDate = dateParts.length > 0 ? `<p style="margin:0 0 6px 0;font-size:10pt;color:#6b7280;">${dateParts.join(' | ')}</p>` : '';
+          const bDetail = b.detail ? `<div style="margin:4px 0 10px 0;line-height:1.55;">${formatBlockDetailForWord(b.detail)}</div>` : '';
+          return `${bHeading}${bDate}${bDetail}`;
+        }).join('<hr style="border:none;border-top:1px dashed #e5e7eb;margin:8px 0;"/>');
+
+        const metaParts = [
+          rec.chapter ? `Chapter: ${escapeHtml(rec.chapter)}` : '',
+          rec.dated ? `Dated: ${escapeHtml(rec.dated)}` : '',
+          rec.department ? `Department: ${escapeHtml(rec.department)}` : ''
+        ].filter(Boolean);
+
+        return `
+          <div style="margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid #d1d5db;">
+            <h2 style="margin:0 0 4px 0;font-size:13pt;color:#111827;">
+              ${idx + 1}. ${rec.section ? `Section ${escapeHtml(rec.section)}` : `SR #${escapeHtml(rec.id)}`}
+              ${rec.heading ? ` — ${escapeHtml(rec.heading)}` : ''}
+            </h2>
+            ${metaParts.length > 0 ? `<p style="margin:0 0 8px 0;font-size:9.5pt;color:#4b5563;">${metaParts.join(' &nbsp;|&nbsp; ')}</p>` : ''}
+            ${blocksHtml || '<p style="color:#6b7280;font-style:italic;">No provision details recorded.</p>'}
+          </div>
+        `;
+      }).join('');
+
+      const wordHtml = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+              xmlns:w="urn:schemas-microsoft-com:office:word"
+              xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+          <meta charset="utf-8" />
+          <title>${escapeHtml(lawTitle)}</title>
+          <style>
+            @page { margin: 0.75in; }
+            body { font-family: 'Calibri', 'Times New Roman', serif; font-size: 11pt; color: #111827; line-height: 1.5; }
+            table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+            th, td { border: 1px solid #9ca3af; padding: 5px 8px; text-align: left; }
+          </style>
+        </head>
+        <body>
+          <div style="text-align:center;margin-bottom:22px;padding-bottom:12px;border-bottom:2px solid #111827;">
+            <h1 style="margin:0 0 6px 0;font-size:16pt;color:#111827;">${escapeHtml(lawTitle)}</h1>
+            <p style="margin:0;font-size:10pt;color:#4b5563;">Complete Sections (Ascending Order) — Total Sections: ${records.length}</p>
+          </div>
+          ${sectionsHtml}
+        </body>
+        </html>
+      `;
+
+      const safeFileName = lawTitle.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'Statute_Law';
+      const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${safeFileName}_Sections.doc`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      setToastMessage(`Exported ${records.length} section(s) for "${lawTitle}" in ascending order.`);
+      setTimeout(() => setToastMessage(''), 4000);
+      closeExportModal();
+    } catch (err) {
+      setExportError(err.response?.data?.message || err.message || 'Failed to export Word document.');
+    } finally {
+      setIsExportingLaw(false);
+    }
+  };
+
   const handleEdit = (row) => {
     const editId = row.mongoId || row._id || row.id || row.srNumber;
     window.open(`/manage-statutes/add?editId=${editId}`, '_blank');
@@ -317,14 +442,24 @@ const ManageStatutesTable = ({
 
       {/* Table Header Controls */}
       <div className="flex items-center justify-between w-full px-2">
-        <Button 
-          variant="outline"
-          size="sm"
-          onClick={() => setIsModalOpen(true)}
-          className="bg-theme-surface hover:bg-theme-surface-alt text-blue-600 border border-blue-200 h-[38px] px-4 shadow-sm"
-        >
-          <CalendarClock className="w-4 h-4 mr-2" /> Update Dates
-        </Button>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <Button 
+            variant="outline"
+            size="sm"
+            onClick={() => setIsModalOpen(true)}
+            className="bg-theme-surface hover:bg-theme-surface-alt text-blue-600 border border-blue-200 h-[38px] px-4 shadow-sm"
+          >
+            <CalendarClock className="w-4 h-4 mr-2" /> Update Dates
+          </Button>
+          <Button 
+            variant="outline"
+            size="sm"
+            onClick={() => setIsExportModalOpen(true)}
+            className="bg-theme-surface hover:bg-theme-surface-alt text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 h-[38px] px-4 shadow-sm"
+          >
+            <FileDown className="w-4 h-4 mr-2" /> Export Word
+          </Button>
+        </div>
         <div className="text-brand-orange font-semibold text-sm">
           Total Records: ({totalItems})
         </div>
@@ -682,6 +817,59 @@ const ManageStatutesTable = ({
               placeholder="Select new date"
               className="w-full"
             />
+          </div>
+        </div>
+      </Modal>
+
+      {/* Export Law to Word Modal */}
+      <Modal
+        isOpen={isExportModalOpen}
+        onClose={closeExportModal}
+        title="Export Law Sections (Word)"
+        icon={FileDown}
+        maxWidth="max-w-md"
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={closeExportModal} className="px-4" disabled={isExportingLaw}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={handleExportLawWord}
+              disabled={isExportingLaw || !exportLaw}
+              className="px-6 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+            >
+              {isExportingLaw ? 'Exporting...' : 'Export Word (.doc)'}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          {exportError && (
+            <div className="p-3 text-sm text-red-600 bg-red-50 dark:bg-red-950/40 border border-red-100 dark:border-red-900 rounded-lg">
+              {exportError}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label className="text-sm font-medium text-theme-main">Select Law *</label>
+            <select
+              value={exportLaw}
+              onChange={(e) => {
+                setExportLaw(e.target.value);
+                setExportError('');
+              }}
+              className="w-full px-3 py-2 border border-theme-border rounded-lg text-sm focus:outline-none focus:border-brand-orange focus:ring-1 focus:ring-brand-orange transition-colors bg-theme-surface text-theme-main"
+            >
+              <option value="">-- Select Law --</option>
+              {availableLaws.map((lawName, idx) => (
+                <option key={idx} value={lawName}>{lawName}</option>
+              ))}
+            </select>
+            <p className="text-[11px] text-theme-muted">
+              All sections related to the selected Law will be exported in ascending order as a Word document.
+            </p>
           </div>
         </div>
       </Modal>

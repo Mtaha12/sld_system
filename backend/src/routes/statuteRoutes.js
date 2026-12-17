@@ -2,7 +2,7 @@ import express from 'express';
 import { 
   getStatutes, getStatuteById, getNextStatuteSr, createStatute, 
   updateStatute, deleteStatute, getDistinctLaws, updateLawDate,
-  getLatestStatuteMeta, uploadStatuteAttachment
+  getLatestStatuteMeta, uploadStatuteAttachment, exportStatutesByLaw
 } from '../controllers/statuteController.js';
 import { protect, requireAdmin, checkStatuteAccess, optionalProtect } from '../middleware/authMiddleware.js';
 import { uploadReferenceViewMiddleware } from '../middleware/uploadMiddleware.js';
@@ -13,6 +13,7 @@ const router = express.Router();
 router.get('/laws', optionalProtect, getDistinctLaws);
 router.get('/latest-meta', optionalProtect, getLatestStatuteMeta);
 router.get('/next-sr', optionalProtect, getNextStatuteSr);
+router.get('/export-law', protect, requireAdmin, exportStatutesByLaw);
 router.get('/', optionalProtect, getStatutes);
 router.get('/:id', optionalProtect, getStatuteById);
 

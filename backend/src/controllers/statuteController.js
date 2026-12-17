@@ -935,3 +935,89 @@ export const uploadStatuteAttachment = async (req, res, next) => {
     next(err);
   }
 };
+
+const ORDINAL_SECTION_MAP = {
+  first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3,
+  fourth: 4, '4th': 4, fifth: 5, '5th': 5, sixth: 6, '6th': 6,
+  seventh: 7, '7th': 7, eighth: 8, '8th': 8, ninth: 9, '9th': 9,
+  tenth: 10, '10th': 10, eleventh: 11, '11th': 11, twelfth: 12, '12th': 12,
+  thirteenth: 13, '13th': 13, fourteenth: 14, '14th': 14, fifteenth: 15, '15th': 15,
+  sixteenth: 16, '16th': 16, seventeenth: 17, '17th': 17, eighteenth: 18, '18th': 18,
+  nineteenth: 19, '19th': 19, twentieth: 20, '20th': 20,
+  i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10,
+  xi: 11, xii: 12, xiii: 13, xiv: 14, xv: 15, xvi: 16, xvii: 17, xviii: 18, xix: 19, xx: 20
+};
+
+const parseNaturalSectionKey = (sec) => {
+  if (!sec) return { type: 3, num: 0, suffix: '' };
+  const s = String(sec).trim().toLowerCase();
+
+  const schedMatch =
+    s.match(/^(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|\d+(?:st|nd|rd|th)?|[ivxlcdm]+)\s*schedule/i) ||
+    s.match(/^schedule\s+(?:no\.?\s*)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|\d+(?:st|nd|rd|th)?|[ivxlcdm]+)/i);
+
+  if (schedMatch) {
+    const rawWord = schedMatch[1].toLowerCase();
+    const cleanDigit = rawWord.replace(/^(\d+)(?:st|nd|rd|th)$/, '$1');
+    const num = ORDINAL_SECTION_MAP[rawWord] || parseInt(cleanDigit, 10) || 999;
+    return { type: 2, num, suffix: s };
+  }
+
+  const cleanSec = s.replace(/^(?:section|sec|art|article)\.?\s*/i, '').trim();
+  const numMatch = cleanSec.match(/^(\d+)(.*)$/);
+  if (numMatch) {
+    return { type: 1, num: parseInt(numMatch[1], 10), suffix: numMatch[2].trim() };
+  }
+
+  if (s.includes('schedule')) {
+    return { type: 2, num: 999, suffix: s };
+  }
+
+  return { type: 1, num: 999999, suffix: s };
+};
+
+const compareStatuteSectionsAsc = (a, b) => {
+  const pA = parseNaturalSectionKey(a.section);
+  const pB = parseNaturalSectionKey(b.section);
+  if (pA.type !== pB.type) return pA.type - pB.type;
+  if (pA.num !== pB.num) return pA.num - pB.num;
+  const cmp = pA.suffix.localeCompare(pB.suffix, undefined, { numeric: true, sensitivity: 'base' });
+  if (cmp !== 0) return cmp;
+  return Number(a.srNumberInt || a.srNumber || 0) - Number(b.srNumberInt || b.srNumber || 0);
+};
+
+/**
+ * Admin-only: Export all sections for a single selected Law in ascending section order
+ */
+export const exportStatutesByLaw = async (req, res, next) => {
+  try {
+    const rawLaw = (req.query.law || '').trim();
+    if (!rawLaw) {
+      return res.status(400).json({ success: false, message: 'Please select a Law to export.' });
+    }
+
+    const distinctLaws = await getCachedDistinctLawList();
+    const targetLower = rawLaw.toLowerCase();
+    const exactMatch = distinctLaws.find((l) => l.toLowerCase() === targetLower);
+    const lawFilter = exactMatch || new RegExp(`^${escapeRegex(rawLaw)}$`, 'i');
+
+    const records = await Statute.find({
+      isDeleted: { $ne: true },
+      law: lawFilter
+    })
+      .select('statuteId statute_id srNumber srNumberInt law chapter section heading department blocks createdAt')
+      .lean();
+
+    records.sort(compareStatuteSectionsAsc);
+    const data = records.map(formatStatuteForFrontend);
+
+    return res.status(200).json({
+      success: true,
+      law: exactMatch || rawLaw,
+      count: data.length,
+      data
+    });
+  } catch (error) {
+    next(error);
+  }
+};

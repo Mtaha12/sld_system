@@ -91,6 +91,16 @@ export const statuteService = {
   },
 
   /**
+   * Admin: Export all sections for a single selected Law in ascending order
+   * @param {string} law
+   * @returns {Promise<{success: boolean, law: string, count: number, data: Array}>}
+   */
+  exportLawStatutes: async (law) => {
+    const response = await api.get('/api/statutes/export-law', { params: { law } });
+    return response.data;
+  },
+
+  /**
    * Upload single attachment document for a statute provision block
    * @param {File} file
    * @returns {Promise<{success: boolean, url: string, name: string, size: number, type: string}>}
