@@ -187,6 +187,7 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     success: true,
     status: 'online',
+    ...(process.env.SLD_DEPLOY_SHA && { release: process.env.SLD_DEPLOY_SHA }),
     dbConnected: readyState === 1,
     dbState: readyState,
     timestamp: new Date().toISOString(),
@@ -923,7 +924,7 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 // Start Server
-const server = app.listen(PORT, () => {
+const server = app.listen(PORT, process.env.SLD_BIND_ADDRESS || undefined, () => {
   console.log(`[SLD System Backend] Server running on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode.`);
   logger.info(`[SLD System Backend] Server listening on port ${PORT}`);
 });
