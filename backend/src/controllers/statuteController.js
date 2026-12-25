@@ -82,6 +82,8 @@ let cachedDistinctLawsExpiresAt = 0;
 const STATUTE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const STATUTE_SEARCH_CACHE_MAX = 250;
 const statuteSearchCache = new Map();
+let cachedTotalStatutesCount = 0;
+let cachedTotalStatutesExpiresAt = 0;
 
 const statuteMetaCache = new Map();
 const STATUTE_META_CACHE_MAX = 500;
@@ -105,6 +107,8 @@ const getCachedDistinctLawList = async () => {
 const invalidateStatuteCaches = () => {
   cachedDistinctLaws = null;
   cachedDistinctLawsExpiresAt = 0;
+  cachedTotalStatutesCount = 0;
+  cachedTotalStatutesExpiresAt = 0;
   statuteSearchCache.clear();
   statuteMetaCache.clear();
   invalidateBoardCountsCache();
@@ -116,7 +120,7 @@ const invalidateStatuteCaches = () => {
 export const getStatutes = async (req, res, next) => {
   try {
     const { 
-      query, page, limit, all, full, sortField, sortOrder,
+      query, page, limit, all, full, compact, sortField, sortOrder,
       law, section, chapter, text, text2, heading, department, exact
     } = req.query;
 
@@ -249,7 +253,9 @@ export const getStatutes = async (req, res, next) => {
       dbQuery = dbQuery.collation({ locale: 'en', numericOrdering: true });
     }
 
-    if (full !== 'true') {
+    if (compact === 'true' && full !== 'true') {
+      dbQuery = dbQuery.select('statuteId statute_id srNumber law chapter section heading department status createdAt updatedAt blocks.sectionHeading blocks.fromDate blocks.toDate blocks.attachments blocks.attachment');
+    } else if (full !== 'true') {
       dbQuery = dbQuery.select('statuteId statute_id srNumber law chapter section heading department status blocks createdAt updatedAt');
     }
 
@@ -257,17 +263,25 @@ export const getStatutes = async (req, res, next) => {
       dbQuery = dbQuery.skip((safePage - 1) * safeLimit).limit(safeLimit);
     }
 
-    const needCount = !isAll;
+    const isUnfiltered = Object.keys(filter).length === 1;
+    const nowTs = Date.now();
+    const hasWarmUnfilteredCount = isUnfiltered && cachedTotalStatutesCount > 0 && nowTs < cachedTotalStatutesExpiresAt;
+    const needCount = !isAll && !hasWarmUnfilteredCount;
+
     const [statutes, rawTotal] = await Promise.all([
       dbQuery.lean(),
-      needCount ? Statute.countDocuments(filter) : Promise.resolve(null)
+      needCount ? Statute.countDocuments(filter) : Promise.resolve(hasWarmUnfilteredCount ? cachedTotalStatutesCount : null)
     ]);
+
+    if (isUnfiltered && rawTotal !== null) {
+      cachedTotalStatutesCount = rawTotal;
+      cachedTotalStatutesExpiresAt = nowTs + STATUTE_SEARCH_CACHE_TTL_MS;
+    }
 
     const total = rawTotal !== null ? rawTotal : statutes.length;
     const totalPages = isAll ? 1 : (Math.ceil(total / safeLimit) || 1);
 
     const data = (isSpammer ? statutes.map(spoofStatute) : statutes).map(formatStatuteForFrontend);
-    const isUnfiltered = Object.keys(filter).length === 1;
     const boardCounts = await getBoardStatuteAndNotificationCounts({ liveStatutes: isUnfiltered ? total : null });
 
     const payload = {
@@ -386,26 +400,28 @@ export const getNextStatuteSr = async (req, res, next) => {
   try {
     const { law: targetLaw } = req.query;
 
-    let lawStatute = null;
-    if (targetLaw && targetLaw.trim()) {
-      lawStatute = await Statute.findOne({
-        isDeleted: { $ne: true },
-        law: new RegExp('^' + escapeRegex(targetLaw.trim()) + '$', 'i')
-      })
-        .sort({ srNumberInt: -1, _id: -1 })
-        .select('srNumber srNumberInt law chapter heading department section blocks createdAt updatedAt')
-        .lean();
-    }
+    const selectMetaFields = 'srNumber srNumberInt law chapter heading department section blocks.sectionHeading blocks.fromDate createdAt updatedAt';
+    const [lawStatute, initialTopStatute] = await Promise.all([
+      (targetLaw && targetLaw.trim())
+        ? Statute.findOne({
+            isDeleted: { $ne: true },
+            law: new RegExp('^' + escapeRegex(targetLaw.trim()) + '$', 'i')
+          })
+            .sort({ srNumberInt: -1 })
+            .select(selectMetaFields)
+            .lean()
+        : Promise.resolve(null),
+      Statute.findOne({ isDeleted: { $ne: true } })
+        .sort({ srNumberInt: -1 })
+        .select(selectMetaFields)
+        .lean()
+    ]);
 
-    let topStatute = await Statute.findOne({ isDeleted: { $ne: true } })
-      .sort({ srNumberInt: -1, _id: -1 })
-      .select('srNumber srNumberInt law chapter heading department section blocks createdAt updatedAt')
-      .lean();
-
+    let topStatute = initialTopStatute;
     if (!topStatute) {
       topStatute = await Statute.findOne({ isDeleted: { $ne: true } })
         .sort({ _id: -1 })
-        .select('srNumber srNumberInt law chapter heading department section blocks createdAt updatedAt')
+        .select(selectMetaFields)
         .lean();
     }
 
@@ -607,12 +623,6 @@ export const createStatute = async (req, res, next) => {
     });
 
     await newStatute.save();
-
-    // If srNumber was omitted, sync to generated statuteId
-    if (!newStatute.srNumber) {
-      newStatute.srNumber = newStatute.statuteId;
-      await newStatute.save();
-    }
 
     invalidateStatuteCaches();
     logger.info(`[Statute Created] Statute ID ${newStatute.statuteId} (SR #${newStatute.srNumber}) added.`);

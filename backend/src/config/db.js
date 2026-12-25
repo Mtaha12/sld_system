@@ -30,6 +30,14 @@ const ensureOptimalIndexes = async () => {
     await Case.collection.createIndex({ isDeleted: 1, court: 1, sldNumberInt: -1 }, { background: true });
     await Case.collection.createIndex({ isDeleted: 1, caseNumber: 1 }, { background: true });
 
+    const Statute = (await import('../models/Statute.js')).default;
+    await Statute.collection.createIndex({ isDeleted: 1, srNumberInt: -1 }, { background: true });
+    await Statute.collection.createIndex({ isDeleted: 1, law: 1, srNumberInt: -1 }, { background: true });
+
+    const Notification = (await import('../models/Notification.js')).default;
+    await Notification.collection.createIndex({ isDeleted: 1, srNumberInt: -1 }, { background: true });
+    await Notification.collection.createIndex({ isDeleted: 1, year: -1, srNumberInt: -1 }, { background: true });
+
     // Ensure email index on users allows multiple accounts with distinct usernames
     try {
       const User = (await import('../models/User.js')).default;

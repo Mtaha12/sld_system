@@ -27,8 +27,6 @@ export const getBoardStatuteAndNotificationCounts = async ({
   const now = Date.now();
   if (
     !forceResetBaselines &&
-    liveStatutes === null &&
-    liveNotifications === null &&
     cachedBoardStats &&
     now < cachedBoardStatsExpiresAt
   ) {

@@ -75,8 +75,12 @@ const escapeRegex = (str) => {
 const NOTIFICATION_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const NOTIFICATION_SEARCH_CACHE_MAX = 250;
 const notificationSearchCache = new Map();
+let cachedTotalNotificationsCount = 0;
+let cachedTotalNotificationsExpiresAt = 0;
 
 const invalidateNotificationCaches = () => {
+  cachedTotalNotificationsCount = 0;
+  cachedTotalNotificationsExpiresAt = 0;
   notificationSearchCache.clear();
   invalidateBoardCountsCache();
 };
@@ -84,7 +88,7 @@ const invalidateNotificationCaches = () => {
 export const getNotifications = async (req, res, next) => {
   try {
     const { 
-      query, page, limit, all, full, sortField, sortOrder,
+      query, page, limit, all, full, compact, sortField, sortOrder,
       lawStatute, law, section, number, year, date, text, text2, subject, department, sroNumber, exact
     } = req.query;
 
@@ -250,7 +254,9 @@ export const getNotifications = async (req, res, next) => {
 
     let dbQuery = Notification.find(filter).sort(sortObj);
 
-    if (full !== 'true') {
+    if (compact === 'true' && full !== 'true') {
+      dbQuery = dbQuery.select('notificationId notification_id srNumber number year department subDepartment sroNumber subject lawDate lawStatute section status createdAt updatedAt blocks.date blocks.attachments blocks.attachment');
+    } else if (full !== 'true') {
       dbQuery = dbQuery.select('notificationId notification_id srNumber number year department subDepartment sroNumber subject lawDate lawStatute section status blocks createdAt updatedAt');
     }
 
@@ -258,15 +264,24 @@ export const getNotifications = async (req, res, next) => {
       dbQuery = dbQuery.skip((safePage - 1) * safeLimit).limit(safeLimit);
     }
 
-    const needCount = !isAll;
+    const isUnfiltered = Object.keys(filter).length === 1;
+    const nowTs = Date.now();
+    const hasWarmUnfilteredCount = isUnfiltered && cachedTotalNotificationsCount > 0 && nowTs < cachedTotalNotificationsExpiresAt;
+    const needCount = !isAll && !hasWarmUnfilteredCount;
+
     const [notifications, rawTotal] = await Promise.all([
       dbQuery.lean(),
-      needCount ? Notification.countDocuments(filter) : Promise.resolve(null)
+      needCount ? Notification.countDocuments(filter) : Promise.resolve(hasWarmUnfilteredCount ? cachedTotalNotificationsCount : null)
     ]);
+
+    if (isUnfiltered && rawTotal !== null) {
+      cachedTotalNotificationsCount = rawTotal;
+      cachedTotalNotificationsExpiresAt = nowTs + NOTIFICATION_SEARCH_CACHE_TTL_MS;
+    }
+
     const total = rawTotal !== null ? rawTotal : notifications.length;
     const totalPages = isAll ? 1 : (Math.ceil(total / safeLimit) || 1);
     const data = (isSpammer ? notifications.map(spoofNotification) : notifications).map(formatNotificationForFrontend);
-    const isUnfiltered = Object.keys(filter).length === 1;
     const boardCounts = await getBoardStatuteAndNotificationCounts({ liveNotifications: isUnfiltered ? total : null });
 
     const payload = {
@@ -443,12 +458,6 @@ export const createNotification = async (req, res, next) => {
     });
 
     await newNotif.save();
-
-    // If srNumber was omitted, sync to generated notificationId
-    if (!newNotif.srNumber) {
-      newNotif.srNumber = newNotif.notificationId;
-      await newNotif.save();
-    }
 
     invalidateNotificationCaches();
     logger.info(`[Notification Created] Notification ID ${newNotif.notificationId} (SR #${newNotif.srNumber}) added.`);

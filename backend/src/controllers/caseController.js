@@ -1777,22 +1777,17 @@ export const createCase = async (req, res, next) => {
 
     const cleanSld = srNumber ? String(srNumber).trim() : '';
     if (cleanSld) {
-      const exist = await Case.findOne({ sldNumber: cleanSld, isDeleted: false });
+      const cleanSldInt = parseInt(cleanSld.replace(/\D+/g, ''), 10);
+      const dupOr = [{ sldNumber: cleanSld, isDeleted: false }];
+      if (!isNaN(cleanSldInt) && cleanSldInt > 0) {
+        dupOr.push({ sldNumberInt: cleanSldInt, isDeleted: { $ne: true } });
+      }
+      const exist = await Case.findOne({ $or: dupOr }).select('_id').lean();
       if (exist) {
         return res.status(400).json({
           success: false,
           message: `Case law with SLD/SR #${cleanSld} already exists.`
         });
-      }
-      const cleanSldInt = parseInt(cleanSld.replace(/\D+/g, ''), 10);
-      if (!isNaN(cleanSldInt) && cleanSldInt > 0) {
-        const existByInt = await Case.findOne({ sldNumberInt: cleanSldInt, isDeleted: { $ne: true } });
-        if (existByInt) {
-          return res.status(400).json({
-            success: false,
-            message: `Case law with SLD/SR #${cleanSld} already exists.`
-          });
-        }
       }
     }
 
@@ -1823,12 +1818,6 @@ export const createCase = async (req, res, next) => {
     });
 
     await newCase.save();
-
-    // If sldNumber was empty, fallback to generated caseId
-    if (!newCase.sldNumber) {
-      newCase.sldNumber = newCase.caseId;
-      await newCase.save();
-    }
 
     addCaseToLookupCache(newCase);
     invalidateAllCaseCaches();
