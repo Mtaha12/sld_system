@@ -147,6 +147,7 @@ const StatuteSearchPage = () => {
       if (!isMounted) return;
       const seen = new Set();
       const list = [];
+      const normalizeLawKey = (s) => String(s || '').toLowerCase().replace(/\s*,\s*/g, ',').replace(/\s+/g, ' ').trim();
 
       // 1. Laws from Manage Law / Statute (settingService)
       if (settingsRes.status === 'fulfilled') {
@@ -157,8 +158,9 @@ const StatuteSearchPage = () => {
           : [];
         for (const item of lawsArr) {
           const name = String(item.name || item.law || '').trim();
-          if (name && !seen.has(name.toLowerCase())) {
-            seen.add(name.toLowerCase());
+          const key = normalizeLawKey(name);
+          if (name && key && !seen.has(key)) {
+            seen.add(key);
             list.push({ value: name, label: name });
           }
         }
@@ -168,8 +170,9 @@ const StatuteSearchPage = () => {
       if (distinctRes.status === 'fulfilled' && Array.isArray(distinctRes.value)) {
         for (const raw of distinctRes.value) {
           const name = String(raw || '').trim();
-          if (name && !seen.has(name.toLowerCase())) {
-            seen.add(name.toLowerCase());
+          const key = normalizeLawKey(name);
+          if (name && key && !seen.has(key)) {
+            seen.add(key);
             list.push({ value: name, label: name });
           }
         }

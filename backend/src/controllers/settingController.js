@@ -13,6 +13,8 @@ import Notification from '../models/Notification.js';
 import logger from '../utils/logger.js';
 import { PRIORITY_STATUTE_LAWS, sortLawDocsWithPriority } from '../utils/priorityOrdering.js';
 import sharedApiCache from '../utils/memoryCache.js';
+import { getCaseLawNamesSet } from './caseController.js';
+import { deduplicateLawItems } from '../utils/lawDeduplicator.js';
 
 const SETTINGS_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -609,14 +611,19 @@ export const getLaws = async (req, res, next) => {
       query.lean()
     ]);
 
-    const laws = (!page && !search.trim() && (!court.trim() || court === 'All' || court === 'all'))
+    let finalLaws = (!page && !search.trim() && (!court.trim() || court === 'All' || court === 'all'))
       ? sortLawDocsWithPriority(rawLaws)
       : rawLaws;
 
+    if (!page) {
+      const caseLawSet = await getCaseLawNamesSet().catch(() => new Set());
+      finalLaws = deduplicateLawItems(finalLaws, caseLawSet, (l) => l?.name || '');
+    }
+
     const payload = {
       success: true,
-      total,
-      data: laws,
+      total: !page ? finalLaws.length : total,
+      data: finalLaws,
     };
     const serialized = JSON.stringify(payload);
     sharedApiCache.set(cacheKey, serialized, SETTINGS_CACHE_TTL_MS);

@@ -8,6 +8,8 @@ import { adjustSrOnDelete } from '../utils/resequenceSr.js';
 import { getBoardStatuteAndNotificationCounts, invalidateBoardCountsCache } from '../utils/dashboardBoardStats.js';
 import { sortLawNamesWithPriority } from '../utils/priorityOrdering.js';
 import { enforceDailyDownloadQuota } from '../utils/downloadQuotaGuard.js';
+import { getCaseLawNamesSet } from './caseController.js';
+import { deduplicateLawItems, normalizeLawKey } from '../utils/lawDeduplicator.js';
 
 /**
  * Ensures sanitizeBlocksAttachments is safely defined in all execution environments
@@ -77,6 +79,7 @@ const escapeRegex = (str) => {
 };
 
 let cachedDistinctLaws = null;
+let cachedRawDistinctLaws = null;
 let cachedDistinctLawsExpiresAt = 0;
 
 const STATUTE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -89,23 +92,39 @@ const statuteMetaCache = new Map();
 const STATUTE_META_CACHE_MAX = 500;
 const STATUTE_META_CACHE_TTL_MS = 30 * 60 * 1000;
 
-const getCachedDistinctLawList = async () => {
+const getCachedRawDistinctLawList = async () => {
   const now = Date.now();
-  if (cachedDistinctLaws && now < cachedDistinctLawsExpiresAt) {
-    return cachedDistinctLaws;
+  if (cachedRawDistinctLaws && now < cachedDistinctLawsExpiresAt) {
+    return cachedRawDistinctLaws;
   }
   const laws = await Statute.distinct('law', { isDeleted: { $ne: true } });
   const cleanLaws = sortLawNamesWithPriority(
     Array.from(new Set(laws.filter(Boolean).map(l => String(l).trim()).filter(Boolean)))
   );
 
-  cachedDistinctLaws = cleanLaws;
+  cachedRawDistinctLaws = cleanLaws;
   cachedDistinctLawsExpiresAt = now + 10 * 60 * 1000;
   return cleanLaws;
 };
 
+const getCachedDistinctLawList = async () => {
+  const now = Date.now();
+  if (cachedDistinctLaws && now < cachedDistinctLawsExpiresAt) {
+    return cachedDistinctLaws;
+  }
+  const [rawLaws, caseLawSet] = await Promise.all([
+    getCachedRawDistinctLawList(),
+    getCaseLawNamesSet().catch(() => new Set())
+  ]);
+  const deduped = deduplicateLawItems(rawLaws, caseLawSet);
+  cachedDistinctLaws = deduped;
+  cachedDistinctLawsExpiresAt = now + 10 * 60 * 1000;
+  return deduped;
+};
+
 const invalidateStatuteCaches = () => {
   cachedDistinctLaws = null;
+  cachedRawDistinctLaws = null;
   cachedDistinctLawsExpiresAt = 0;
   cachedTotalStatutesCount = 0;
   cachedTotalStatutesExpiresAt = 0;
@@ -140,10 +159,11 @@ export const getStatutes = async (req, res, next) => {
     // Explicit law filter — resolve against cached exact law strings for B-tree index lookup
     const targetLaw = (law || '').trim();
     if (targetLaw) {
-      const distinctLaws = await getCachedDistinctLawList();
+      const distinctLaws = await getCachedRawDistinctLawList();
+      const targetNorm = normalizeLawKey(targetLaw);
       const targetLower = targetLaw.toLowerCase();
       const matched = exact === 'true'
-        ? distinctLaws.filter((l) => l.toLowerCase() === targetLower)
+        ? distinctLaws.filter((l) => normalizeLawKey(l) === targetNorm)
         : distinctLaws.filter((l) => l.toLowerCase().includes(targetLower));
 
       if (matched.length === 1) {

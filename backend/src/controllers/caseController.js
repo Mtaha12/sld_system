@@ -346,6 +346,19 @@ const getCaseLookupCache = async () => {
 };
 
 /**
+ * Returns a lowercase Set of all law names that have at least one non-deleted Case Law record.
+ */
+export const getCaseLawNamesSet = async () => {
+  const lookup = await getCaseLookupCache().catch(() => null);
+  const set = new Set();
+  for (const name of (lookup?.caseLaws || [])) {
+    const clean = String(name || '').trim().toLowerCase();
+    if (clean) set.add(clean);
+  }
+  return set;
+};
+
+/**
  * High-speed Petitioner Lookup shared with AI Chat Controller (< 50ms)
  * Uses the same RAM-resolved B-tree index strategy as the Case Law Search Studio Petitioner block.
  */
