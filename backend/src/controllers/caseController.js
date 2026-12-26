@@ -1850,15 +1850,16 @@ export const updateCase = async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    const query = {
-      $or: [
-        { caseId: id },
-        { case_id: id },
-        { sldNumber: id },
-        ...(mongoose.isValidObjectId(id) ? [{ _id: id }] : [])
-      ],
-      isDeleted: false
-    };
+    const query = mongoose.isValidObjectId(id)
+      ? { _id: id, isDeleted: false }
+      : {
+          $or: [
+            { caseId: id },
+            { case_id: id },
+            { sldNumber: id }
+          ],
+          isDeleted: false
+        };
 
     const { 
       srNumber, dated, department, court, 
@@ -1883,7 +1884,7 @@ export const updateCase = async (req, res, next) => {
     const originalSld = c.sldNumber;
     if (srNumber && String(srNumber).trim() && String(srNumber).trim() !== String(c.sldNumber).trim()) {
       const cleanSr = String(srNumber).trim();
-      const exist = await Case.findOne({ sldNumber: cleanSr, _id: { $ne: c._id }, isDeleted: false });
+      const exist = await Case.findOne({ sldNumber: cleanSr, _id: { $ne: c._id }, isDeleted: false }).select('_id').lean();
       if (exist) {
         return res.status(400).json({
           success: false,
@@ -1941,15 +1942,16 @@ export const deleteCase = async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    const query = {
-      $or: [
-        { caseId: id },
-        { case_id: id },
-        { sldNumber: id },
-        ...(mongoose.isValidObjectId(id) ? [{ _id: id }] : [])
-      ],
-      isDeleted: false
-    };
+    const query = mongoose.isValidObjectId(id)
+      ? { _id: id, isDeleted: false }
+      : {
+          $or: [
+            { caseId: id },
+            { case_id: id },
+            { sldNumber: id }
+          ],
+          isDeleted: false
+        };
 
     const c = await Case.findOne(query);
     if (!c) {

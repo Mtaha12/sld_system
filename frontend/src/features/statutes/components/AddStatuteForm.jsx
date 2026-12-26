@@ -666,8 +666,9 @@ const AddStatuteForm = () => {
     try {
       const targetSr = String(data.srNumber ?? getValues('srNumber') ?? '').trim();
       let targetId = currentRecordId;
+      const isManualDifferentSr = targetSr && (!autoNewSr || targetSr !== String(autoNewSr).trim());
 
-      if (!targetId && targetSr) {
+      if (!targetId && targetSr && isManualDifferentSr) {
         try {
           const existing = await statuteService.getStatuteById(targetSr);
           if (existing?.id || existing?._id) {
@@ -688,6 +689,7 @@ const AddStatuteForm = () => {
       isSaveAndNextRef.current = false;
       const isNewRecord = !targetId;
 
+      let savedRecordSr = targetSr;
       if (targetId) {
         await statuteService.updateStatute(targetId || targetSr, payload);
         setShowSuccess(true);
@@ -696,6 +698,9 @@ const AddStatuteForm = () => {
         if (created?.data?._id || created?._id || created?.data?.id || created?.id) {
           targetId = created?.data?._id || created?._id || created?.data?.id || created?.id;
           setCurrentRecordId(targetId);
+        }
+        if (created?.data?.srNumber) {
+          savedRecordSr = String(created.data.srNumber).trim();
         }
         setShowSuccess(true);
       }
@@ -722,24 +727,11 @@ const AddStatuteForm = () => {
         } catch {}
 
         if (isNewRecord) {
-          let nextSr = '';
-          let nextFromDate = formatDateForInput(data?.blocks?.[0]?.fromDate || '');
-          try {
-            const res = await statuteService.getNextSr();
-            const currentSrNum = parseInt(targetSr || '1', 10);
-            nextSr = res?.nextSr ? String(res.nextSr) : String(isNaN(currentSrNum) ? 1 : currentSrNum + 1);
-            if (!nextFromDate) {
-              nextFromDate = formatDateForInput(res?.lastEntry?.fromDate || res?.lastEntry?.lastEntryDate || '');
-            }
-            if (res?.lastEntry?.lastEntryDate || nextFromDate) {
-              setLastEntryDate(res?.lastEntry?.lastEntryDate || nextFromDate);
-            }
-          } catch {
-            const currentSrNum = parseInt(data.srNumber || '1', 10);
-            nextSr = String(isNaN(currentSrNum) ? 1 : currentSrNum + 1);
-            if (nextFromDate) {
-              setLastEntryDate(nextFromDate);
-            }
+          const currentSrNum = parseInt(String(savedRecordSr || targetSr || data.srNumber || '1').replace(/\D+/g, ''), 10);
+          const nextSr = String(!isNaN(currentSrNum) && currentSrNum > 0 ? currentSrNum + 1 : 1);
+          const nextFromDate = formatDateForInput(data?.blocks?.[0]?.fromDate || '');
+          if (nextFromDate) {
+            setLastEntryDate(nextFromDate);
           }
           const finalFirstBlockDate = nextFromDate || formatDateForInput(lastEntryDate) || '';
           setAutoNewSr(nextSr);

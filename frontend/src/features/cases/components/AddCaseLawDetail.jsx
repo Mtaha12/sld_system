@@ -918,8 +918,10 @@ const AddCaseLawDetail = ({ onClose }) => {
       };
 
       let targetId = currentCaseId || editData?.id || editData?._id;
-      // If editing an existing case but ID was lost/not cached, look up by previous SLD number
-      if (!targetId && targetSld) {
+      const rawTypedSld = String(data.srNumber || '').trim();
+      const isManualDifferentSld = rawTypedSld && (!assignedSldNumber || rawTypedSld !== String(assignedSldNumber).trim());
+      // Only probe by SLD# if user manually typed a different SLD# than the auto-assigned new one
+      if (!targetId && targetSld && isManualDifferentSld) {
         try {
           const existing = await caseService.getCaseBySld(targetSld);
           if (existing?.id || existing?._id) {

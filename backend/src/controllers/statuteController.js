@@ -605,7 +605,7 @@ export const createStatute = async (req, res, next) => {
     let finalSr = srNumber && typeof srNumber === 'string' ? srNumber.trim() : '';
 
     if (finalSr) {
-      const exist = await Statute.findOne({ srNumber: finalSr });
+      const exist = await Statute.findOne({ srNumber: finalSr, isDeleted: { $ne: true } }).select('_id').lean();
       if (exist) {
         return res.status(400).json({
           success: false,
@@ -661,15 +661,16 @@ export const updateStatute = async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    const query = {
-      $or: [
-        { statuteId: id },
-        { statute_id: id },
-        { srNumber: id },
-        ...(mongoose.isValidObjectId(id) ? [{ _id: id }] : [])
-      ],
-      isDeleted: { $ne: true }
-    };
+    const query = mongoose.isValidObjectId(id)
+      ? { _id: id, isDeleted: { $ne: true } }
+      : {
+          $or: [
+            { statuteId: id },
+            { statute_id: id },
+            { srNumber: id }
+          ],
+          isDeleted: { $ne: true }
+        };
 
     const { srNumber, department, chapter, law, section, heading, blocks, display, status } = req.body;
 
@@ -685,7 +686,7 @@ export const updateStatute = async (req, res, next) => {
     const originalSr = s.srNumber;
     if (srNumber && String(srNumber).trim() && String(srNumber).trim() !== String(s.srNumber).trim()) {
       const cleanSr = String(srNumber).trim();
-      const exist = await Statute.findOne({ srNumber: cleanSr, _id: { $ne: s._id }, isDeleted: { $ne: true } });
+      const exist = await Statute.findOne({ srNumber: cleanSr, _id: { $ne: s._id }, isDeleted: { $ne: true } }).select('_id').lean();
       if (exist) {
         return res.status(400).json({
           success: false,
@@ -728,15 +729,16 @@ export const deleteStatute = async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    const query = {
-      $or: [
-        { statuteId: id },
-        { statute_id: id },
-        { srNumber: id },
-        ...(mongoose.isValidObjectId(id) ? [{ _id: id }] : [])
-      ],
-      isDeleted: { $ne: true }
-    };
+    const query = mongoose.isValidObjectId(id)
+      ? { _id: id, isDeleted: { $ne: true } }
+      : {
+          $or: [
+            { statuteId: id },
+            { statute_id: id },
+            { srNumber: id }
+          ],
+          isDeleted: { $ne: true }
+        };
 
     const s = await Statute.findOne(query);
     if (!s) {
